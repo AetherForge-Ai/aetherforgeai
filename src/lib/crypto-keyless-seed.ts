@@ -11,6 +11,16 @@
  */
 
 import { coinGeckoEndpoint, MARKET_USER_AGENT } from "@/lib/coingecko-auth";
+import {
+  clearDexListDegraded,
+  dexBackoffMs,
+  dexEpoch,
+  dexNegativeBlocked,
+  dexNoteGiveUp,
+  dexSingleFlight,
+  markDexListDegraded,
+  resetDexUpstreamForTests,
+} from "@/lib/dex-fallback";
 import { chainFromPaprikaCoin, platformLabel, snapshotBlockchain } from "@/lib/crypto-board";
 import {
   dexDetailId,
@@ -104,6 +114,7 @@ export function installSeedFetch(fetcher: SeedFetch | null) {
 export function resetSeedFetch() {
   seedFetchOverride = null;
   resetGeckoTerminalBackoffForTests();
+  resetDexUpstreamForTests();
   seedAttempts.clear();
   lastSeedReport = [];
   resetLastGoodList();
@@ -765,15 +776,42 @@ async function fetchDexPage(
   url: string,
   headers: Record<string, string>,
   parse: (body: unknown) => DexTokenRow[]
-): Promise<{ rows: DexTokenRow[]; failure: string | null }> {
+): Promise<{ rows: DexTokenRow[]; failure: string | null; cached?: boolean }> {
+  return dexSingleFlight(url, () => fetchDexPageOnce(url, headers, parse));
+}
+
+async function fetchDexPageOnce(
+  url: string,
+  headers: Record<string, string>,
+  parse: (body: unknown) => DexTokenRow[]
+): Promise<{ rows: DexTokenRow[]; failure: string | null; cached?: boolean }> {
+  if (dexNegativeBlocked(url)) {
+    const cached = gtCachedPage(url);
+    return { rows: cached ?? [], failure: cached ? null : "backing off", cached: true };
+  }
+  const seen = dexEpoch();
   let failure: string | null = null;
+  let gaveUp = false;
   for (let attempt = 0; attempt <= dexRetryDelays.length; attempt++) {
     if (attempt > 0) await sleep(dexRetryDelays[attempt - 1]);
     try {
       const res = await fetchSeed(url, headers);
       if (!res.ok) {
         failure = `HTTP ${res.status}`;
-        if (res.status === 429) lastRetryAfter = res.headers?.get?.("retry-after") ?? null;
+        const retryAfter = res.headers?.get?.("retry-after") ?? null;
+        if (res.status === 429 || res.status === 1015) lastRetryAfter = retryAfter;
+        // A Retry-After on a 429 is the wait. Do not spin the short retry loop.
+        if ((res.status === 429 || res.status === 1015) && (retryAfter || "").trim()) {
+          dexNoteGiveUp(url, retryAfter, seen);
+          gaveUp = true;
+          break;
+        }
+        if (res.status === 400) {
+          dexNoteGiveUp(url, null, seen);
+          gaveUp = true;
+          return { rows: [], failure };
+        }
+        if (res.status === 429 || res.status === 1015 || res.status >= 500) markDexListDegraded(seen);
         if (dexRetryableStatus(res.status)) continue;
         return { rows: [], failure };
       }
@@ -787,7 +825,11 @@ async function fetchDexPage(
     } catch (err) {
       const name = err instanceof Error ? err.name : "";
       failure = name === "TimeoutError" || name === "AbortError" ? "timed out" : "network error";
+      markDexListDegraded(seen);
     }
+  }
+  if (failure && !gaveUp) {
+    dexNoteGiveUp(url, failure.startsWith("HTTP 429") || failure.startsWith("HTTP 1015") ? lastRetryAfter : null, seen);
   }
   return { rows: [], failure };
 }
@@ -809,7 +851,7 @@ function noteDexSource(source: string, rows: DexTokenRow[], failures: (string | 
 
 /**
  * b67 H-1: GeckoTerminal 429 handling. Pages run two at a time (not all at once). After a 429 the
- * source backs off (Retry-After, at least 60 s), and each page that fails or is skipped is served
+ * source backs off (Retry-After when the header is present, otherwise at least 60 s), and each page that fails or is skipped is served
  * from its last good copy (up to 30 min old), so a rate limit never shrinks the DEX list.
  */
 export const GT_BACKOFF_MS = 60_000;
@@ -842,7 +884,7 @@ export function gtCachedPage(url: string, now = Date.now()): DexTokenRow[] | nul
   return hit.rows;
 }
 
-async function fetchGeckoTerminalRows(): Promise<DexTokenRow[]> {
+async function fetchGeckoTerminalRows(): Promise<{ rows: DexTokenRow[]; live: boolean }> {
   const urls = [
     `${GT_BASE}/networks/trending_pools?include=base_token,quote_token,dex,network&page=1`,
     ...GT_NETWORKS.map(
@@ -851,6 +893,7 @@ async function fetchGeckoTerminalRows(): Promise<DexTokenRow[]> {
     ),
   ];
   const pages: { rows: DexTokenRow[]; failure: string | null }[] = new Array(urls.length);
+  let live = false;
   let next = 0;
   const worker = async () => {
     while (next < urls.length) {
@@ -865,12 +908,19 @@ async function fetchGeckoTerminalRows(): Promise<DexTokenRow[]> {
       const page = await fetchDexPage(url, { accept: GT_ACCEPT, "user-agent": MARKET_USER_AGENT }, (body) =>
         parseMegafilterPage(body, network).filter((row) => dexRowClearsFloor(row) && pegOk(row.symbol, row.price || 0))
       );
-      if (page.rows.length) {
+      if (page.rows.length && !page.cached) {
         gtPageCache.set(url, { rows: page.rows, at: Date.now() });
-        pages[i] = page;
+        pages[i] = { rows: page.rows, failure: null };
+        live = true;
         continue;
       }
-      if (page.failure === "HTTP 429" || page.failure === "HTTP 1015") gtBackoffUntil = Date.now() + gtBackoffMs(lastRetryAfter);
+      if (page.rows.length && page.cached) {
+        pages[i] = { rows: page.rows, failure: null };
+        continue;
+      }
+      if (page.failure === "HTTP 429" || page.failure === "HTTP 1015") {
+        gtBackoffUntil = Date.now() + (lastRetryAfter ? dexBackoffMs(lastRetryAfter) : gtBackoffMs(null));
+      }
       const cached = gtCachedPage(url);
       pages[i] = cached ? { rows: cached, failure: null } : page;
     }
@@ -878,10 +928,10 @@ async function fetchGeckoTerminalRows(): Promise<DexTokenRow[]> {
   await Promise.all(Array.from({ length: GT_CONCURRENCY }, () => worker()));
   const rows = pages.flatMap((page) => page.rows);
   noteDexSource("geckoterminal", rows, pages.map((page) => page.failure));
-  return rows;
+  return { rows, live };
 }
 
-async function fetchDexPaprikaRows(): Promise<DexTokenRow[]> {
+async function fetchDexPaprikaRows(): Promise<{ rows: DexTokenRow[]; live: boolean }> {
   const pages = await Promise.all(
     DEX_NETWORKS.map((network) =>
       fetchDexPage(
@@ -893,7 +943,8 @@ async function fetchDexPaprikaRows(): Promise<DexTokenRow[]> {
   );
   const rows = pages.flatMap((page) => page.rows);
   noteDexSource("dexpaprika", rows, pages.map((page) => page.failure));
-  return rows;
+  const live = pages.some((page) => page.rows.length > 0 && !page.cached);
+  return { rows, live };
 }
 
 /** b64 TT P2: one line per DEX source for /status and the cron log, e.g. "GeckoTerminal: HTTP 429 on 5 of 5 pages". */
@@ -908,15 +959,19 @@ export function dexSourceSummary(report = lastCryptoSeedReport()): string {
 export async function loadKeylessDexMarkets(opts?: { budgetMs?: number }): Promise<{ rows: DexTokenRow[]; sources: string[] }> {
   const budgetMs = opts?.budgetMs ?? KEYLESS_SEED_BUDGET_MS;
   const found: { source: string; rows: DexTokenRow[] }[] = [];
+  let live = false;
+  const none = { rows: [] as DexTokenRow[], live: false };
   seedAttempts.delete("geckoterminal");
   seedAttempts.delete("dexpaprika");
   await Promise.race([
     Promise.all([
-      settle("geckoterminal", fetchGeckoTerminalRows(), [] as DexTokenRow[]).then((rows) => {
-        if (rows.length) found.push({ source: "geckoterminal", rows });
+      settle("geckoterminal", fetchGeckoTerminalRows(), none).then((result) => {
+        if (result.rows.length) found.push({ source: "geckoterminal", rows: result.rows });
+        if (result.live) live = true;
       }),
-      settle("dexpaprika", fetchDexPaprikaRows(), [] as DexTokenRow[]).then((rows) => {
-        if (rows.length) found.push({ source: "dexpaprika", rows });
+      settle("dexpaprika", fetchDexPaprikaRows(), none).then((result) => {
+        if (result.rows.length) found.push({ source: "dexpaprika", rows: result.rows });
+        if (result.live) live = true;
       }),
     ]),
     sleep(budgetMs),
@@ -926,6 +981,8 @@ export async function loadKeylessDexMarkets(opts?: { budgetMs?: number }): Promi
   }
   const rows = mergeDexSeedRows(found.map((item) => item.rows));
   const sources = found.filter((item) => item.rows.length).map((item) => item.source);
+  // Cached pages can refill a list after every live fetch failed. That list stays stale.
+  if (live) clearDexListDegraded();
   return { rows, sources };
 }
 
