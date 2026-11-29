@@ -1,9 +1,9 @@
 /**
- * Pace and batch the Twelve Data capture so one cron call stays inside
- * curl --max-time 300. Defaults match the free plan's 8 credits per minute
- * (the same 800-credit day the quote code already mentions). A run that
- * hits the cap stops and the next run resumes: stored date|market|symbol
- * keys are not requested again. Indexes are ordered first.
+ * Pace and batch the Twelve Data capture so one cron call stays inside 60s.
+ * Defaults match the free plan's 8 credits per minute (the same 800-credit day
+ * the quote code already mentions). One run spends at most one minute of credits,
+ * then the next run resumes. Stored date|market|symbol keys are not requested again.
+ * Indexes are ordered first.
  */
 
 import type { DirectoryName } from "@/lib/daily-price-directory";
@@ -12,10 +12,10 @@ import type { DailyMarket } from "@/lib/daily-price-sources";
 
 export interface CaptureBudget {
   creditsPerMinute: number;
-  /** Credits one run may spend. 8 per minute for 4 minutes fits the 240s budget. */
+  /** Credits one run may spend. One minute at 8 per minute, so the run does not sleep. */
   maxCreditsPerRun: number;
   batchSize: number;
-  /** Stop starting new Twelve Data calls after this many milliseconds. */
+  /** Stop starting new Twelve Data calls after this many milliseconds. Kept under the edge timeout. */
   budgetMs: number;
   /** This job's share of the 800-credit Twelve Data day. The quote calls keep the rest. */
   dailyCreditCeiling: number;
@@ -25,9 +25,9 @@ export const DEFAULT_DAILY_CREDIT_CEILING = 500;
 
 export const DEFAULT_CAPTURE_BUDGET: CaptureBudget = {
   creditsPerMinute: 8,
-  maxCreditsPerRun: 32,
+  maxCreditsPerRun: 8,
   batchSize: 8,
-  budgetMs: 240_000,
+  budgetMs: 60_000,
   dailyCreditCeiling: DEFAULT_DAILY_CREDIT_CEILING,
 };
 
@@ -46,9 +46,9 @@ export function captureBudgetFromEnv(env: Record<string, string | undefined> = p
   );
   return {
     creditsPerMinute,
-    maxCreditsPerRun: boundedInt(env.DAILY_PRICE_MAX_CREDITS_PER_RUN, DEFAULT_CAPTURE_BUDGET.maxCreditsPerRun, 1, 64),
+    maxCreditsPerRun: boundedInt(env.DAILY_PRICE_MAX_CREDITS_PER_RUN, DEFAULT_CAPTURE_BUDGET.maxCreditsPerRun, 1, 8),
     batchSize,
-    budgetMs: boundedInt(env.DAILY_PRICE_RUN_BUDGET_MS, DEFAULT_CAPTURE_BUDGET.budgetMs, 1_000, 240_000),
+    budgetMs: boundedInt(env.DAILY_PRICE_RUN_BUDGET_MS, DEFAULT_CAPTURE_BUDGET.budgetMs, 1_000, 60_000),
     dailyCreditCeiling: boundedInt(env.DAILY_PRICE_DAILY_CREDIT_CEILING, DEFAULT_CAPTURE_BUDGET.dailyCreditCeiling, 1, 800),
   };
 }

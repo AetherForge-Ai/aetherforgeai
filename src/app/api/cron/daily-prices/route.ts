@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import * as crypto from "node:crypto";
 import { cronSecretBuffers, presentedHeaderCronSecret } from "@/lib/cron-header-secret";
 import { captureBudgetFromEnv } from "@/lib/daily-price-capture";
-import { BACKFILL_SESSIONS, captureDailyCloses, HISTORY_UNAVAILABLE } from "@/lib/daily-price-history";
+import { BACKFILL_SESSIONS, captureDailyCloses, dailyPricesLogLine, HISTORY_UNAVAILABLE } from "@/lib/daily-price-history";
+import { emptyTwelveErrors } from "@/lib/daily-price-twelve";
 import { dailyPriceHistoryEnabled, listStoredCloseKeys, totalumDailyPriceStore } from "@/lib/daily-price-history.server";
 import { completedSessionDates } from "@/lib/daily-price-schedule";
 import { DAILY_PRICE_FEEDS } from "@/lib/daily-price-sources";
@@ -15,9 +16,11 @@ export const dynamic = "force-dynamic";
 /**
  * GET|POST /api/cron/daily-prices
  *
- * Stores closes from 06:07 through 07:07 Pacific/Auckland. cron.yml fires every 5 minutes
- * in that hour for both NZDT and NZST. Each run stays inside 240s and stops once the
- * session keys are stored. Today's symbol count is the credit total, capped at 500.
+ * Stores closes from 06:07 through 23:59 Pacific/Auckland. cron.yml fires about every
+ * 20 minutes from 06:07 to 22:00 Auckland in both NZDT and NZST. A late fire on the
+ * same Auckland day still captures. Each run stays inside 60s and returns the rest
+ * as deferred. Credits count when the Twelve Data call is made, stored or not.
+ * The daily ceiling stays 500.
  *
  * CRON_SECRET is read from x-cron-secret or Authorization: Bearer only.
  * A query key is ignored. POST {"force":true} runs outside the morning window.
@@ -41,7 +44,7 @@ async function handle(req: Request) {
     force = body?.force === true;
   }
   if (!canReadTwelveData() || !dailyPriceHistoryEnabled()) {
-    return NextResponse.json({ ok: true, ran: false, reason: HISTORY_UNAVAILABLE, inserted: 0, skipped: [], deferred: 0, credits: 0 });
+    return NextResponse.json(quietCapture(HISTORY_UNAVAILABLE));
   }
   try {
     const now = new Date();
@@ -52,7 +55,7 @@ async function handle(req: Request) {
     const stored = await listStoredCloseKeys(dates, now);
     const store = totalumDailyPriceStore();
     if (!stored || !store) {
-      return NextResponse.json({ ok: true, ran: false, reason: HISTORY_UNAVAILABLE, inserted: 0, skipped: [], deferred: 0, credits: 0 });
+      return NextResponse.json(quietCapture(HISTORY_UNAVAILABLE));
     }
     const report = await captureDailyCloses({
       now,
@@ -69,15 +72,41 @@ async function handle(req: Request) {
         return fetchTwelveDailyBatch(names, sessionDates);
       },
     });
-    console.log(
-      `[daily-prices] ran=${report.ran} inserted=${report.inserted} existing=${report.existing} gaps=${report.gaps} deferred=${report.deferred} credits=${report.credits} creditsToday=${stored.creditsToday}`
-    );
-    return NextResponse.json({ ok: true, ...report, creditsToday: stored.creditsToday });
+    console.log(dailyPricesLogLine(report));
+    return NextResponse.json({
+      ok: true,
+      ran: report.ran,
+      inserted: report.inserted,
+      gaps: report.gaps,
+      deferred: report.deferred,
+      credits: report.credits,
+      complete: report.complete,
+      twelveErrors: report.twelveErrors,
+      reason: report.reason,
+      existing: report.existing,
+      skipped: report.skipped,
+      creditsToday: stored.creditsToday,
+    });
   } catch (err) {
     const message = err instanceof Error ? err.message : "failed";
     console.error("[daily-prices] capture failed:", redactSecret(message, marketDataApiKey()));
     return NextResponse.json({ ok: false, ran: false, reason: "failed" }, { status: 500 });
   }
+}
+
+function quietCapture(reason: string) {
+  return {
+    ok: true,
+    ran: false,
+    inserted: 0,
+    gaps: 0,
+    deferred: 0,
+    credits: 0,
+    complete: false,
+    twelveErrors: emptyTwelveErrors(),
+    reason,
+    skipped: [] as [],
+  };
 }
 
 export async function GET(req: Request) {

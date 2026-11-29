@@ -11,12 +11,11 @@ on:
   schedule:
     - cron: "7 16 * * *"   # broker sync, daily 16:07 UTC (05:07 NZDT / 04:07 NZST)
     - cron: "23 */6 * * *" # track record, every 6 hours at :23 UTC
-    # Daily prices, every 5 minutes from 06:07 through 07:07 Pacific/Auckland.
-    # NZDT is UTC+13 and NZST is UTC+12, so each Auckland minute is listed in both offsets.
-    # The route ignores a fire whose Auckland clock is outside that window.
-    - cron: "7,12,17,22,27,32,37,42,47,52,57 17 * * *"
-    - cron: "2,7,12,17,22,27,32,37,42,47,52,57 18 * * *"
-    - cron: "2,7 19 * * *"
+    # Daily prices, every 20 minutes at :07, :27 and :47 (off :00 and :15).
+    # 17:07–10:47 UTC covers about 06:07–22:00 Auckland in both NZDT (UTC+13) and NZST (UTC+12).
+    # The route also accepts a late fire through 23:59 Auckland on the same day.
+    - cron: "7,27,47 17-23 * * *"
+    - cron: "7,27,47 0-10 * * *"
   workflow_dispatch:
     inputs:
       job:
@@ -74,7 +73,7 @@ jobs:
           head -c 500 /tmp/out.json; echo
 
   daily-prices:
-    if: github.event.schedule == '7,12,17,22,27,32,37,42,47,52,57 17 * * *' || github.event.schedule == '2,7,12,17,22,27,32,37,42,47,52,57 18 * * *' || github.event.schedule == '2,7 19 * * *' || (github.event_name == 'workflow_dispatch' && github.event.inputs.job == 'daily-prices')
+    if: github.event.schedule == '7,27,47 17-23 * * *' || github.event.schedule == '7,27,47 0-10 * * *' || (github.event_name == 'workflow_dispatch' && github.event.inputs.job == 'daily-prices')
     concurrency:
       group: daily-prices
       cancel-in-progress: false
@@ -88,11 +87,33 @@ jobs:
           set -euo pipefail
           if [ -z "${CRON_SECRET}" ]; then echo "CRON_SECRET is not set in repo secrets."; exit 1; fi
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then BODY='{"force":true}'; else BODY='{}'; fi
-          curl --fail --silent --show-error --retry 3 --retry-delay 20 --retry-all-errors \
-            --connect-timeout 20 --max-time 300 -X POST \
-            -H "content-type: application/json" \
-            -H "x-cron-secret: ${CRON_SECRET}" \
-            -d "${BODY}" \
-            -o /tmp/out.json -w "HTTP %{http_code}\n" \
-            "${BASE_URL}/api/cron/daily-prices"
+          # Retry only a connection failure (exit 6, 7 or 35). A timeout (28) or an HTTP error (22) is not retried.
+          attempt=0
+          code=1
+          while [ "$attempt" -lt 4 ]; do
+            attempt=$((attempt + 1))
+            set +e
+            curl --fail --silent --show-error \
+              --connect-timeout 20 --max-time 75 -X POST \
+              -H "content-type: application/json" \
+              -H "x-cron-secret: ${CRON_SECRET}" \
+              -d "${BODY}" \
+              -o /tmp/out.json -w "HTTP %{http_code}\n" \
+              "${BASE_URL}/api/cron/daily-prices"
+            code=$?
+            set -e
+            if [ "$code" -eq 0 ]; then
+              break
+            fi
+            if [ "$code" -ne 6 ] && [ "$code" -ne 7 ] && [ "$code" -ne 35 ]; then
+              echo "daily-prices curl exit ${code}; not a connection failure"
+              exit "$code"
+            fi
+            if [ "$attempt" -ge 4 ]; then
+              echo "daily-prices curl exit ${code}; connection failed"
+              exit "$code"
+            fi
+            sleep 20
+          done
+          node --input-type=module -e 'import { readFileSync } from "node:fs"; const body = JSON.parse(readFileSync("/tmp/out.json","utf8")); const e = body.twelveErrors || {}; const status = e.status == null ? "" : e.status; console.log(`[daily-prices] ran=${body.ran} inserted=${Number(body.inserted)||0} gaps=${Number(body.gaps)||0} deferred=${Number(body.deferred)||0} credits=${Number(body.credits)||0} complete=${body.complete===true} twelveErrors=http:${Number(e.http)||0},null:${Number(e.null)||0},timeout:${Number(e.timeout)||0},missing:${Number(e.missing)||0} status=${status}`);'
           head -c 500 /tmp/out.json; echo

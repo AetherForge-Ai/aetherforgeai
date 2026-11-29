@@ -22,17 +22,19 @@ function aucklandWall(ms) {
 
 function isCaptureSlot(wall) {
   const minutes = wall.hour * 60 + wall.minute;
-  return minutes >= 6 * 60 + 7 && minutes <= 7 * 60 + 7 && (minutes - (6 * 60 + 7)) % 5 === 0;
+  if (minutes < 6 * 60 + 7 || minutes > 23 * 60 + 59) return false;
+  return wall.minute === 7 || wall.minute === 27 || wall.minute === 47;
 }
 
-/** Latest 5-minute slot from 06:07 through 07:07 Pacific/Auckland. */
+/** Latest :07/:27/:47 slot from 17:07 UTC through 10:47 UTC whose Auckland clock is inside 06:07–23:59. */
 export function latestAucklandCapture(now) {
   const t = new Date(now).getTime();
   const anchor = new Date(t);
   let best = null;
+  const hours = [17, 18, 19, 20, 21, 22, 23, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
   for (let day = -2; day <= 1; day++) {
-    for (const hour of [17, 18, 19]) {
-      for (const minute of [2, 7, 12, 17, 22, 27, 32, 37, 42, 47, 52, 57]) {
+    for (const hour of hours) {
+      for (const minute of [7, 27, 47]) {
         const utc = Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth(), anchor.getUTCDate() + day, hour, minute, 0, 0);
         if (utc > t) continue;
         if (!isCaptureSlot(aucklandWall(utc))) continue;
@@ -43,10 +45,26 @@ export function latestAucklandCapture(now) {
   return best ?? latestDaily(t, 17, 7);
 }
 
+/**
+ * A daily-prices job is on time only when its log shows ran=true and inserted>0, or complete=true.
+ * A ran=false no-op is not success, even when the GitHub job conclusion is success.
+ */
+export function dailyPricesOnTime(text) {
+  const source = String(text || "");
+  const re = /\[daily-prices\] ran=(true|false) inserted=(\d+) gaps=\d+ deferred=\d+ credits=\d+ complete=(true|false)/g;
+  let last = null;
+  for (const match of source.matchAll(re)) last = match;
+  if (!last) return false;
+  const ran = last[1] === "true";
+  const inserted = Number(last[2]);
+  const complete = last[3] === "true";
+  return (ran && inserted > 0) || complete;
+}
+
 export const JOBS = [
   { job: "broker-sync", slot: (now) => latestDaily(now, 16, 7) }, // cron.yml "7 16 * * *" (05:07 NZDT)
   { job: "track-record", slot: (now) => latestEvery6h(now, 23) }, // cron.yml "23 */6 * * *"
-  { job: "daily-prices", slot: (now) => latestAucklandCapture(now) }, // every 5 min, 06:07–07:07 Auckland
+  { job: "daily-prices", slot: (now) => latestAucklandCapture(now) }, // every 20 min, 06:07–23:59 Auckland
 ];
 
 export function latestDaily(now, h, m) {
@@ -87,6 +105,13 @@ async function main() {
     if (!r.ok) throw new Error(`${init.method || "GET"} ${path}: HTTP ${r.status}`);
     return r.status === 204 ? null : r.json();
   };
+  const apiText = async (path) => {
+    const r = await fetch(`https://api.github.com/repos/${repo}${path}`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" },
+    });
+    if (!r.ok) return "";
+    return r.text();
+  };
   const now = Date.now();
   const runs = (await api("/actions/workflows/cron.yml/runs?per_page=40")).workflow_runs;
   const busy = runs.some((r) => r.status === "queued" || r.status === "in_progress");
@@ -94,7 +119,15 @@ async function main() {
   for (const r of runs) jobsByRun.set(r.id, (await api(`/actions/runs/${r.id}/jobs`)).jobs);
   for (const { job, slot: slotOf } of JOBS) {
     const slot = slotOf(now);
-    const successes = [...jobsByRun.values()].flat().filter((j) => j.name === job && j.conclusion === "success" && j.completed_at).map((j) => j.completed_at);
+    const finished = [...jobsByRun.values()].flat().filter((j) => j.name === job && j.conclusion === "success" && j.completed_at);
+    const successes = [];
+    for (const j of finished) {
+      if (job === "daily-prices") {
+        const text = await apiText(`/actions/jobs/${j.id}/logs`);
+        if (!dailyPricesOnTime(text)) continue;
+      }
+      successes.push(j.completed_at);
+    }
     const dispatchesSince = runs.filter((r) => r.event === "workflow_dispatch" && Date.parse(r.created_at) >= slot).length;
     const d = decide({ now, slot, successes, dispatchesSince, busy });
     const slotIso = new Date(slot).toISOString();

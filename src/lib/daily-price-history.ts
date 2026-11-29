@@ -4,7 +4,7 @@
  */
 
 import { signalRowFromPick, type StoredSignalReport } from "@/lib/chat-signals";
-import { isTwelveRateLimitError } from "@/lib/daily-price-twelve";
+import { emptyTwelveErrors, isTwelveRateLimitError, isTwelveTimeout, twelveErrorsOnBatch, TwelveCallError, type TwelveErrorCounts } from "@/lib/daily-price-twelve";
 import { resolveExchange } from "@/lib/market-intel";
 import { captureBatchKey, captureBudgetFromEnv, captureWorkOrder, creditWaitMs, waitForCredits, type CaptureBudget } from "@/lib/daily-price-capture";
 import { dailyPriceDirectory, type DirectoryName } from "@/lib/daily-price-directory";
@@ -167,13 +167,38 @@ export interface CaptureSkip {
 export interface CaptureReport {
   ran: boolean;
   reason: string;
+  /** True only when this run finished the queue with nothing left and no Twelve Data error. */
+  complete: boolean;
   inserted: number;
   existing: number;
   gaps: number;
   skipped: CaptureSkip[];
   /** Symbols left for a later run because the credit cap or the time budget was hit. */
   deferred: number;
+  /** Twelve Data credits this run spent, including calls that stored nothing. */
   credits: number;
+  twelveErrors: TwelveErrorCounts;
+}
+
+/** One line for the route log and the cron.yml step. Counts only: no URL, no key. */
+export function dailyPricesLogLine(report: Pick<CaptureReport, "ran" | "inserted" | "gaps" | "deferred" | "credits" | "complete" | "twelveErrors">): string {
+  const errors = report.twelveErrors;
+  const status = errors.status == null ? "" : String(errors.status);
+  return `[daily-prices] ran=${report.ran} inserted=${report.inserted} gaps=${report.gaps} deferred=${report.deferred} credits=${report.credits} complete=${report.complete} twelveErrors=http:${errors.http},null:${errors.null},timeout:${errors.timeout},missing:${errors.missing} status=${status}`;
+}
+
+function addTwelveErrors(into: TwelveErrorCounts, extra: TwelveErrorCounts) {
+  into.http += extra.http;
+  into.null += extra.null;
+  into.timeout += extra.timeout;
+  into.missing += extra.missing;
+  if (into.status == null && extra.status != null) into.status = extra.status;
+}
+
+/** Leave time for the in-flight Twelve Data call so the handler returns inside budgetMs. */
+function captureBudgetSpent(started: number, at: number, budgetMs: number): boolean {
+  const reserve = Math.min(10_000, Math.floor(budgetMs / 2));
+  return at - started > budgetMs - reserve;
 }
 
 export const HISTORY_PAGE_SIZE = 1000;
@@ -240,10 +265,19 @@ export async function captureDailyCloses(args: {
     dates: readonly string[]
   ) => Promise<Map<string, readonly FeedBar[] | null>>;
 }): Promise<CaptureReport> {
-  const empty = { inserted: 0, existing: 0, gaps: 0, skipped: [] as CaptureSkip[], deferred: 0, credits: 0 };
-  if (!args.force && !isAucklandCaptureWindow(args.now)) {
-    return { ran: false, reason: "outside-auckland-window", ...empty };
-  }
+  const outside: CaptureReport = {
+    ran: false,
+    reason: "outside-auckland-window",
+    complete: false,
+    inserted: 0,
+    existing: 0,
+    gaps: 0,
+    skipped: [],
+    deferred: 0,
+    credits: 0,
+    twelveErrors: emptyTwelveErrors(),
+  };
+  if (!args.force && !isAucklandCaptureWindow(args.now)) return outside;
   const budget = args.budget ?? captureBudgetFromEnv(args.env);
   const nowMs = args.nowMs ?? (() => Date.now());
   const sleep = args.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -259,6 +293,7 @@ export async function captureDailyCloses(args: {
   let credits = 0;
   let deferred = 0;
   let rateLimited = false;
+  const twelveErrors = emptyTwelveErrors();
   const skipped: CaptureSkip[] = [];
   const datesByMarket = new Map<DailyMarket, string[]>();
   for (const feed of args.feeds) {
@@ -274,6 +309,11 @@ export async function captureDailyCloses(args: {
     const queue = [...pending];
     let stop = false;
     while (queue.length) {
+      if (captureBudgetSpent(started, nowMs(), budget.budgetMs)) {
+        deferred += queue.length;
+        stop = true;
+        break;
+      }
       const room = Math.min(budget.maxCreditsPerRun - credits, budget.dailyCreditCeiling - already - credits);
       if (room <= 0) {
         deferred += queue.length;
@@ -303,9 +343,16 @@ export async function captureDailyCloses(args: {
       }
       if (!work.length) work.push(queue.shift()!);
       await waitForCredits({ cost: work.length, perMinute: budget.creditsPerMinute, stamps, now: nowMs, sleep });
+      if (captureBudgetSpent(started, nowMs(), budget.budgetMs)) {
+        deferred += work.length + queue.length;
+        stop = true;
+        break;
+      }
+      // Count the credit before the outcome. A null, an HTTP error, or a timeout still spent it.
       credits += work.length;
       const dates = datesByMarket.get(seed.market) ?? [];
       let barsBySymbol: Map<string, readonly FeedBar[] | null>;
+      let thrown = false;
       try {
         if (args.readBatch) barsBySymbol = await args.readBatch(feed, work, dates);
         else {
@@ -322,12 +369,21 @@ export async function captureDailyCloses(args: {
           stop = true;
           break;
         }
+        thrown = true;
+        const kind = err instanceof TwelveCallError ? err.kind : isTwelveTimeout(err) ? "timeout" : "missing";
+        const noted = emptyTwelveErrors();
+        noted[kind] = work.length;
+        if (err instanceof TwelveCallError && err.status != null) noted.status = err.status;
+        addTwelveErrors(twelveErrors, noted);
         barsBySymbol = new Map(work.map((name) => [name.symbol.toUpperCase(), null]));
       }
+      const attached = thrown ? null : twelveErrorsOnBatch(barsBySymbol);
+      if (attached) addTwelveErrors(twelveErrors, attached);
       for (const name of work) {
         const bars = barsBySymbol.get(name.symbol.toUpperCase()) ?? null;
         if (bars == null) {
           gaps += dates.length;
+          if (!thrown && !attached) twelveErrors.missing += 1;
           skipped.push({ source: feed.id, reason: "missing-feed" });
           continue;
         }
@@ -353,8 +409,10 @@ export async function captureDailyCloses(args: {
     }
     if (stop) break;
   }
-  const reason = rateLimited ? "rate-limited" : deferred ? "resume" : credits === 0 && inserted === 0 && gaps === 0 ? "complete" : "captured";
-  return { ran: true, reason, inserted, existing, gaps, skipped, deferred, credits };
+  const errorTotal = twelveErrors.http + twelveErrors.null + twelveErrors.timeout + twelveErrors.missing;
+  const complete = !rateLimited && deferred === 0 && gaps === 0 && errorTotal === 0;
+  const reason = rateLimited ? "rate-limited" : deferred ? "resume" : complete ? "complete" : "captured";
+  return { ran: true, reason, complete, inserted, existing, gaps, skipped, deferred, credits, twelveErrors };
 }
 
 export interface SessionBoardRow {
