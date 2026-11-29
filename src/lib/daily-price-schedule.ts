@@ -138,19 +138,31 @@ function zonedNow(now: Date, timeZone: string): { iso: string; minutes: number; 
   };
 }
 
+/** NZX official close, including the closing auction. Continuous trading ends at 16:45. */
+export const NZX_OFFICIAL_CLOSE_MINUTE = 17 * 60;
+
+/** Calendar day of an instant in that exchange's zone, YYYY-MM-DD. */
+export function exchangeCalendarDate(market: Exchange, instant: Date): string | null {
+  if (Number.isNaN(instant.getTime())) return null;
+  const iso = zonedNow(instant, SESSION_ZONE[market]).iso;
+  return /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso : null;
+}
+
 /**
  * Calendar date of the last session that has already closed.
- * Uses the same open/close hours as isExchangeRegularSession. A missing feed
- * for this date stays a gap. This date is not a price.
+ * NZX uses the 17:00 official close. ASX and the US cash sessions use the
+ * same close minute as isExchangeRegularSession. Weekends roll back to Friday.
+ * There is no public-holiday list: a holiday weekday still returns that day.
+ * A missing feed for this date stays unresolved here. This date is not a price.
  */
 export function lastCompletedSessionDate(market: Exchange, now: Date): string {
   const zone = SESSION_ZONE[market];
   const wall = zonedNow(now, zone);
-  // After the cash close, today's session is the one to store. Before the open, it is the previous weekday.
+  // After the official close, today's session is the one to store. Before that, it is the previous weekday.
   const afterClose =
     wall.weekday !== "Sat" &&
     wall.weekday !== "Sun" &&
-    ((market === "NZX" && wall.minutes >= 16 * 60 + 45) ||
+    ((market === "NZX" && wall.minutes >= NZX_OFFICIAL_CLOSE_MINUTE) ||
       (market === "ASX" && wall.minutes >= 16 * 60) ||
       ((market === "DOW" || market === "NASDAQ") && wall.minutes >= 16 * 60));
   let cursor = afterClose ? wall.iso : shiftIso(wall.iso, -1);

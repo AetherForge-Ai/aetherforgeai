@@ -4,12 +4,14 @@
  */
 
 import { signalRowFromPick, type StoredSignalReport } from "@/lib/chat-signals";
+import { formatDisplayDate } from "@/lib/currency";
 import { isTwelveRateLimitError } from "@/lib/daily-price-twelve";
 import { resolveExchange } from "@/lib/market-intel";
 import { captureBatchKey, captureBudgetFromEnv, captureWorkOrder, creditWaitMs, waitForCredits, type CaptureBudget } from "@/lib/daily-price-capture";
 import { dailyPriceDirectory, type DirectoryName } from "@/lib/daily-price-directory";
 import {
   completedSessionDates,
+  exchangeCalendarDate,
   isAucklandCaptureWindow,
   lastCompletedSessionDate,
   aucklandWall,
@@ -362,43 +364,133 @@ export interface SessionBoardRow {
   symbol: string;
   name: string;
   role: "index" | "constituent";
+  /** Calendar date of the close being shown. */
   date: string;
+  /** Last completed session at `now`. On a holiday this can be later than `date`. */
+  sessionDate: string;
   close: number | null;
   change: number | null;
   source: string | null;
   captured_at: string | null;
+  /** Set when the printed close belongs to an earlier session than `sessionDate`. */
+  closeNote: string | null;
 }
 
+/** A quote already served by /api/ticker. Not a stored bar. */
+export interface SessionTickerQuote {
+  symbol: string;
+  price: number;
+  change: number | null;
+  source: string;
+  quotedAt: string;
+}
+
+function newestPrior(rows: readonly DailyCloseRow[], session: string): DailyCloseRow | null {
+  let date = "";
+  for (const row of rows) {
+    if (row.date < session && row.date > date) date = row.date;
+  }
+  if (!date) return null;
+  return canonicalRow(rows.filter((row) => row.date === date));
+}
+
+function closeNoteFor(closeDate: string, sessionDate: string): string | null {
+  if (!closeDate || closeDate === sessionDate) return null;
+  const label = formatDisplayDate(closeDate);
+  return label === "—" ? closeDate : label;
+}
+
+function figure(value: number): string {
+  return value.toLocaleString("en-NZ", { maximumFractionDigits: 4 });
+}
+
+/** Table cells for one board row. "gap" only when there is no price at all. */
+export function sessionTableText(row: SessionBoardRow): { close: string; change: string; source: string } {
+  if (row.close == null || !Number.isFinite(row.close)) {
+    return { close: "gap", change: "gap", source: "gap" };
+  }
+  const note = row.closeNote ? ` (${row.closeNote})` : "";
+  return {
+    close: `${figure(row.close)}${note}`,
+    change: row.change == null || !Number.isFinite(row.change) ? "—" : figure(row.change),
+    source: row.source?.trim() ? row.source : "—",
+  };
+}
+
+/**
+ * One row per directory name.
+ * A stored bar for the completed session wins. Otherwise the ticker quote for
+ * that session is the close. A symbol with neither shows its previous close,
+ * labelled with that date, including when the ticker quote is from an earlier
+ * session. TAPE-STALE-CLOSE drops that older print on the header tape. This
+ * board keeps it. A ticker price is never left as a gap.
+ */
 export function buildSessionBoard(input: {
   now: Date;
   rows: readonly DailyCloseRow[];
   names?: readonly DirectoryName[];
+  ticker?: readonly SessionTickerQuote[];
 }): SessionBoardRow[] {
   const names = input.names ?? dailyPriceDirectory();
   const byKey = new Map<string, DailyCloseRow[]>();
-  const latestByMarket = new Map<string, string>();
   for (const row of input.rows) {
     const key = `${row.market}|${row.symbol.toUpperCase()}`;
     const list = byKey.get(key);
     if (list) list.push(row);
     else byKey.set(key, [row]);
-    const session = latestByMarket.get(row.market);
-    if (!session || row.date > session) latestByMarket.set(row.market, row.date);
+  }
+  const ticker = new Map<string, SessionTickerQuote>();
+  for (const quote of input.ticker ?? []) {
+    const symbol = quote.symbol.trim().toUpperCase();
+    if (!symbol || typeof quote.price !== "number" || !Number.isFinite(quote.price) || !(quote.price > 0)) continue;
+    ticker.set(symbol, quote);
   }
   return names.map((name) => {
     const stored = byKey.get(`${name.market}|${name.symbol.toUpperCase()}`) ?? [];
-    const date = latestByMarket.get(name.market) ?? lastCompletedSessionDate(name.market, input.now);
-    const chosen = canonicalRow(stored.filter((row) => row.date === date));
+    const sessionDate = lastCompletedSessionDate(name.market, input.now);
+    const onSession = canonicalRow(stored.filter((row) => row.date === sessionDate));
+    const quote = ticker.get(name.symbol.toUpperCase());
+    const quotedAt = quote?.quotedAt ? new Date(quote.quotedAt) : null;
+    const quoteDate = quotedAt ? exchangeCalendarDate(name.market, quotedAt) : null;
+    const fromQuote = quote
+      ? {
+          date: quoteDate ?? sessionDate,
+          close: quote.price,
+          change: finiteChange(quote.change),
+          source: quote.source.trim() || null,
+          captured_at: null,
+        }
+      : null;
+    const prior = newestPrior(stored, sessionDate);
+    const fromStore = (row: DailyCloseRow, date: string) => ({
+      date,
+      close: row.close,
+      change: row.change,
+      source: row.source,
+      captured_at: row.captured_at,
+    });
+    // A ticker print for the completed session beats an older stored bar.
+    // An older ticker print is the previous close, kept even when the header
+    // tape drops it. The newer of that print and the stored previous close wins.
+    let chosen: { date: string; close: number; change: number | null; source: string | null; captured_at: string | null } | null =
+      null;
+    if (onSession) chosen = fromStore(onSession, sessionDate);
+    else if (fromQuote && quoteDate === sessionDate) chosen = { ...fromQuote, date: sessionDate };
+    else if (fromQuote && quoteDate && quoteDate < sessionDate && (!prior || quoteDate > prior.date)) chosen = fromQuote;
+    else if (prior) chosen = fromStore(prior, prior.date);
+    else chosen = fromQuote;
     return {
       market: name.market,
       symbol: name.symbol,
       name: name.name,
       role: name.role,
-      date,
+      date: chosen?.date ?? sessionDate,
+      sessionDate,
       close: chosen?.close ?? null,
       change: chosen?.change ?? null,
       source: chosen?.source ?? null,
       captured_at: chosen?.captured_at ?? null,
+      closeNote: chosen ? closeNoteFor(chosen.date, sessionDate) : null,
     };
   });
 }
