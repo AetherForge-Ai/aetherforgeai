@@ -1,15 +1,16 @@
 /**
  * Turn an NZD cash amount into a holding quantity at the current price.
  * The saved row is still quantity and unit price. No extra ledger fields.
- * Shares use the ledger's existing 6 decimal places. Crypto uses 8.
+ * The ledger stores every quantity with round(quantity, 6), so the figure
+ * shown here is already at that precision for both shares and crypto.
  */
 
 import { roundFxRate } from "@/lib/currency";
 
-/** Share quantities are stored at 6 decimal places. */
-export const SHARE_QUANTITY_DP = 6;
-/** Crypto quantities are stored at 8 decimal places. */
-export const CRYPTO_QUANTITY_DP = 8;
+/** Ledger quantity precision. Shares and crypto both use round(quantity, 6). */
+const SHARE_QUANTITY_DP = 6;
+const CRYPTO_QUANTITY_DP = SHARE_QUANTITY_DP;
+const QUANTITY_DP = CRYPTO_QUANTITY_DP;
 
 /** An amount above this, or a quantity above this, is refused. */
 const MAX_HOLDING_FIGURE = 1e12;
@@ -33,14 +34,10 @@ export type QuantityEntry =
   | { ok: true; quantity: number; price: number; priceNzd: number; amountNzd: number }
   | { ok: false; code: CashAmountCode; message: string };
 
-export function holdingQuantityDecimals(assetType: string): number {
-  return assetType === "crypto" ? CRYPTO_QUANTITY_DP : SHARE_QUANTITY_DP;
-}
-
-/** Half-up, matching the ledger's quantity rounding. */
-export function roundHoldingQuantity(quantity: number, assetType: string): number {
+/** Half-up at 6 decimal places, the same round(quantity, 6) the ledger saves. */
+function roundHoldingQuantity(quantity: number): number {
   if (!Number.isFinite(quantity)) return quantity;
-  const f = 10 ** holdingQuantityDecimals(assetType);
+  const f = 10 ** QUANTITY_DP;
   return Math.round((quantity + Number.EPSILON) * f) / f;
 }
 
@@ -117,7 +114,7 @@ export function quantityEntryFromCashAmount(input: CashAmountInput): QuantityEnt
   if (parsed.code !== "") return fail(parsed.code, failureMessage(parsed.code));
   const rawQty = parsed.value / priceNzd;
   if (!Number.isFinite(rawQty) || rawQty > MAX_HOLDING_FIGURE) return fail("too-large", failureMessage("too-large"));
-  const quantity = roundHoldingQuantity(rawQty, input.assetType);
+  const quantity = roundHoldingQuantity(rawQty);
   if (!(quantity > 0)) return fail("too-small", failureMessage("too-small"));
   return { ok: true, quantity, price, priceNzd, amountNzd: parsed.value };
 }

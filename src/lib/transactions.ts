@@ -45,7 +45,6 @@ import { logLedgerAudit, appendAuditNote } from "@/lib/ledger-audit";
 import { feedEntryForTicker } from "@/lib/feed-mapping";
 import { withUserTradeLock } from "@/lib/trade-lock";
 import { applyPaperCashMove } from "@/lib/paper-cash";
-import { roundHoldingQuantity } from "@/lib/holding-amount";
 import { planHoldingCorrection } from "@/lib/holding-correction";
 import { holdingAfterSplit, readSplit } from "@/lib/stock-split";
 import { cleanChain, dexSectorTag, parseDexSector, preserveQuoteStamp, withDexNotes, withQuoteStamp } from "@/lib/dex-source";
@@ -835,7 +834,7 @@ async function applyTransactionUnlocked(
     let holdingId: string | null = existing?._id || null;
     if (existing) {
       const nextShares =
-        input.type === "opening_balance" ? roundHoldingQuantity((existing.shares || 0) + quantity, assetType) : roundHoldingQuantity(quantity, assetType);
+        input.type === "opening_balance" ? round((existing.shares || 0) + quantity, 6) : round(quantity, 6);
       const nextAvg =
         input.type === "opening_balance"
           ? nextShares > 0
@@ -856,7 +855,7 @@ async function applyTransactionUnlocked(
           input.sector ||
           info?.sector ||
           (assetType === "crypto" ? "Digital Assets" : assetType === "metal" ? "Precious Metals" : "Other"),
-        shares: roundHoldingQuantity(quantity, assetType),
+        shares: round(quantity, 6),
         purchase_price: roundFillPrice(price),
         purchase_date: dateOnlyInstant(resolved.civilDay),
         current_price: price,
@@ -869,7 +868,7 @@ async function applyTransactionUnlocked(
       ticker,
       asset_name: input.asset_name || existing?.company_name || ticker,
       asset_type: assetType,
-      quantity: roundHoldingQuantity(quantity, assetType),
+      quantity: round(quantity, 6),
       price: roundFillPrice(price),
       fees: 0,
       total: 0,
@@ -888,7 +887,7 @@ async function applyTransactionUnlocked(
       cashBalance: currentCash,
       realizedNZD: 0,
       holdingId,
-      holding: { _id: holdingId, ticker, asset_type: assetType, shares: roundHoldingQuantity(quantity, assetType), purchase_price: roundFillPrice(price) },
+      holding: { _id: holdingId, ticker, asset_type: assetType, shares: round(quantity, 6), purchase_price: roundFillPrice(price) },
     };
   }
 
@@ -913,7 +912,7 @@ async function applyTransactionUnlocked(
       ticker,
       asset_name: input.asset_name || lookupTicker(ticker)?.name || ticker,
       asset_type: assetType,
-      quantity: roundHoldingQuantity(quantity, assetType),
+      quantity: round(quantity, 6),
       price: roundFillPrice(price),
       fill_price: roundFillPrice(price),
       fees: round(fees),
@@ -1124,7 +1123,6 @@ async function applyTransactionUnlocked(
       rates,
       cashNZD: currentCash,
       shares: holding?.shares || 0,
-      assetType,
     });
     if (!moved.ok) throw new Error(moved.error || `${ticker} live price unavailable`);
     const costNZD = round(-moved.cashDeltaNZD);
@@ -1147,7 +1145,7 @@ async function applyTransactionUnlocked(
       const keptDay = earlierCivilDay(lotCivilDay(holding.purchase_date) || null, resolved.civilDay);
       // The id is already known, so the holding edit shares the ledger write.
       holdingWrite = totalumSdk.crud.editRecordById("stock", holding._id, {
-        shares: roundHoldingQuantity(newShares, assetType),
+        shares: round(newShares, 6),
         purchase_price: roundFillPrice(newAvg),
         purchase_date: dateOnlyInstant(keptDay),
         ...(stamp.sector ? { sector: stamp.sector } : {}),
@@ -1175,7 +1173,7 @@ async function applyTransactionUnlocked(
           input.sector ||
           info?.sector ||
           (assetType === "crypto" ? "Digital Assets" : assetType === "metal" ? "Precious Metals" : "Other"),
-        shares: roundHoldingQuantity(quantity, assetType),
+        shares: round(quantity, 6),
         purchase_price: roundFillPrice(avgWithFees),
         purchase_date: dateOnlyInstant(resolved.civilDay),
         current_price,
@@ -1188,7 +1186,7 @@ async function applyTransactionUnlocked(
 
     const newCash = moved.cashNZD;
     const createdNew = !holding;
-    const previousShares = roundHoldingQuantity(holding?.shares || 0, assetType);
+    const previousShares = round(holding?.shares || 0, 6);
     const previousAvg = roundUnitPrice(holding?.purchase_price || 0);
     const expectedShares = moved.shares;
     let ledgerId: string | undefined;
@@ -1224,7 +1222,7 @@ async function applyTransactionUnlocked(
       instrument_type: assetType === "crypto" ? "crypto" : assetType === "metal" ? "metal" : "equity",
       venue: venueForTicker(ticker, assetType),
       asset_id: assetType === "crypto" ? input.coingecko_id || canonicalCryptoId(ticker) : (feed?.providerId || ticker),
-      quantity: roundHoldingQuantity(quantity, assetType),
+      quantity: round(quantity, 6),
       price: roundFillPrice(price),
       fill_price: roundFillPrice(price),
       fill_currency: currency,
@@ -1314,11 +1312,11 @@ async function applyTransactionUnlocked(
         holdingId,
         ledgerId,
         restoreHolding,
-        holding: { _id: holdingId ?? null, ticker, asset_type: assetType, shares: roundHoldingQuantity(expectedShares, assetType), purchase_price: writtenAvg },
+        holding: { _id: holdingId ?? null, ticker, asset_type: assetType, shares: round(expectedShares, 6), purchase_price: writtenAvg },
       };
     }
     confirmSteps.cash = Date.now() - ledgerStarted;
-    const holdingOut = { _id: holdingId ?? null, ticker, asset_type: assetType, shares: roundHoldingQuantity(expectedShares, assetType), purchase_price: writtenAvg };
+    const holdingOut = { _id: holdingId ?? null, ticker, asset_type: assetType, shares: round(expectedShares, 6), purchase_price: writtenAvg };
     return { transaction: rec.data, cashBalance: newCash, realizedNZD: 0, holdingId, holding: holdingOut };
     } catch (err) {
       console.error(`[transactions] Rolling back buy of ${ticker}:`, err);
@@ -1358,7 +1356,6 @@ async function applyTransactionUnlocked(
     rates,
     cashNZD: currentCash,
     shares: heldShares,
-    assetType,
   });
   if (!sold.ok) throw new Error(sold.error || `${ticker} live price unavailable`);
   const proceedsNZD = sold.cashDeltaNZD;
@@ -1452,7 +1449,7 @@ async function applyTransactionUnlocked(
     ticker,
     asset_name: input.asset_name || holding.company_name || ticker,
     asset_type: assetType,
-    quantity: roundHoldingQuantity(quantity, assetType),
+    quantity: round(quantity, 6),
     price: roundFillPrice(price),
     fees: round(fees),
     fees_native: round(fees),
@@ -1511,7 +1508,7 @@ async function applyTransactionUnlocked(
           asset_type: holding.asset_type || assetType,
           company_name: holding.company_name,
           sector: stamp.sector || holding.sector,
-          shares: roundHoldingQuantity(heldShares, assetType),
+          shares: round(heldShares, 6),
           purchase_price: roundUnitPrice(avgCost),
           current_price: holding.current_price,
           user: user._id,
@@ -1519,7 +1516,7 @@ async function applyTransactionUnlocked(
         .catch(() => undefined);
     } else {
       await totalumSdk.crud
-        .editRecordById("stock", holding._id, { shares: roundHoldingQuantity(heldShares, assetType), purchase_price: roundUnitPrice(avgCost) })
+        .editRecordById("stock", holding._id, { shares: round(heldShares, 6), purchase_price: roundUnitPrice(avgCost) })
         .catch(() => undefined);
     }
   };
@@ -1570,7 +1567,7 @@ async function applyTransactionUnlocked(
           asset_type: holding.asset_type || assetType,
           company_name: holding.company_name,
           sector: stamp.sector || holding.sector,
-          shares: roundHoldingQuantity(heldShares, assetType),
+          shares: round(heldShares, 6),
           purchase_price: roundUnitPrice(avgCost),
           current_price: holding.current_price,
           user: user._id,
@@ -1578,7 +1575,7 @@ async function applyTransactionUnlocked(
         .catch((rollbackErr) => console.error("[transactions] Failed to restore closed holding:", rollbackErr));
     } else {
       await totalumSdk.crud
-        .editRecordById("stock", holding._id, { shares: roundHoldingQuantity(heldShares, assetType), purchase_price: roundUnitPrice(avgCost) })
+        .editRecordById("stock", holding._id, { shares: round(heldShares, 6), purchase_price: roundUnitPrice(avgCost) })
         .catch(() => undefined);
     }
     throw err instanceof Error ? err : new Error("Sell was not saved");

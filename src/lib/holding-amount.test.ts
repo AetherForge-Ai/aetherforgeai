@@ -1,13 +1,9 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import {
-  AMOUNT_NO_PRICE_NOTE,
-  quantityEntryFromCashAmount,
-  roundHoldingQuantity,
-} from "@/lib/holding-amount";
+import { AMOUNT_NO_PRICE_NOTE, quantityEntryFromCashAmount } from "@/lib/holding-amount";
 
-/** The ledger's existing share rounding: 6 decimal places, half-up. */
-function legacyShareRound(n: number): number {
+/** The ledger's existing quantity rounding: round(quantity, 6), half-up. */
+function ledgerQuantity(n: number): number {
   const f = 10 ** 6;
   return Math.round((n + Number.EPSILON) * f) / f;
 }
@@ -167,7 +163,7 @@ describe("cash amount to holding quantity", () => {
     ).toEqual({ ok: true, quantity: 10, price: 10, priceNzd: 11, amountNzd: 110 });
   });
 
-  it("rounds crypto to 8 decimal places and shares with the existing 6 decimal rule", () => {
+  it("rounds shares and crypto to the ledger's 6 decimal places", () => {
     const crypto = quantityEntryFromCashAmount({
       amount: "1",
       price: 3,
@@ -176,9 +172,8 @@ describe("cash amount to holding quantity", () => {
     });
     expect(crypto.ok).toBe(true);
     if (crypto.ok) {
-      expect(crypto.quantity).toBe(0.33333333);
-      expect(crypto.quantity).toBe(roundHoldingQuantity(1 / 3, "crypto"));
-      expect(crypto.quantity).not.toBe(legacyShareRound(1 / 3));
+      expect(crypto.quantity).toBe(ledgerQuantity(1 / 3));
+      expect(crypto.quantity).toBe(0.333333);
     }
 
     const twoThirds = quantityEntryFromCashAmount({
@@ -188,7 +183,8 @@ describe("cash amount to holding quantity", () => {
       assetType: "crypto",
     });
     expect(twoThirds.ok).toBe(true);
-    if (twoThirds.ok) expect(twoThirds.quantity).toBe(0.66666667);
+    if (twoThirds.ok) expect(twoThirds.quantity).toBe(ledgerQuantity(2 / 3));
+    if (twoThirds.ok) expect(twoThirds.quantity).toBe(0.666667);
 
     const shares = quantityEntryFromCashAmount({
       amount: "1",
@@ -198,7 +194,7 @@ describe("cash amount to holding quantity", () => {
     });
     expect(shares.ok).toBe(true);
     if (shares.ok) {
-      expect(shares.quantity).toBe(legacyShareRound(1 / 3));
+      expect(shares.quantity).toBe(ledgerQuantity(1 / 3));
       expect(shares.quantity).toBe(0.333333);
     }
 
@@ -219,6 +215,29 @@ describe("cash amount to holding quantity", () => {
     });
     expect(dust.ok).toBe(false);
     if (!dust.ok) expect(dust.code).toBe("too-small");
+  });
+
+  it("submits the quantity the existing server path saves, round(quantity, 6)", () => {
+    const booked = quantityEntryFromCashAmount({
+      amount: "1",
+      price: 3,
+      currency: "NZD",
+      assetType: "crypto",
+    });
+    expect(booked.ok).toBe(true);
+    if (!booked.ok) return;
+    const raw = booked.amountNzd / booked.priceNzd;
+    expect(raw).not.toBe(ledgerQuantity(raw));
+    expect(booked.quantity).toBe(ledgerQuantity(raw));
+    expect(booked.quantity).toBe(0.333333);
+
+    const panel = readFileSync("src/components/dashboard/RecordTransactionPanel.tsx", "utf8");
+    expect(panel).toContain("const quantityForBook = cashSizing ? (cashSizing.ok ? cashSizing.quantity : 0) : Number(quantity) || 0");
+    expect(panel).toContain("quantity: cashOnly ? 0 : quantityForBook");
+    expect(panel).toContain("payload.quantity = preview.quantity");
+    expect(readFileSync("src/lib/transactions.ts", "utf8")).toContain("quantity: round(quantity, 6)");
+    expect(readFileSync("src/lib/transactions.ts", "utf8")).not.toContain("roundHoldingQuantity");
+    expect(readFileSync("src/lib/paper-cash.ts", "utf8")).not.toContain("holding-amount");
   });
 
   it("returns a quantity entry with the same fields a typed quantity would save", () => {
@@ -246,10 +265,7 @@ describe("cash amount to holding quantity", () => {
     expect(panel).toContain("payload.quantity = preview.quantity");
     expect(panel).not.toContain("payload.order_sizing");
     expect(panel).not.toContain("notional_native");
-
-    const writer = readFileSync("src/lib/transactions.ts", "utf8");
-    expect(writer).toContain("roundHoldingQuantity(quantity, assetType)");
-    const cash = readFileSync("src/lib/paper-cash.ts", "utf8");
-    expect(cash).toContain("roundHoldingQuantity");
+    expect(readFileSync("src/lib/transactions.ts", "utf8")).not.toContain("holding-amount");
+    expect(readFileSync("src/lib/paper-cash.ts", "utf8")).not.toContain("holding-amount");
   });
 });
