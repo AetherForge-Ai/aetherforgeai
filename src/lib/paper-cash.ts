@@ -12,6 +12,7 @@ import {
   type CurrencyCode,
   type FxRatesToNZD,
 } from "@/lib/currency";
+import { roundHoldingQuantity } from "@/lib/holding-amount";
 
 function round(n: number, decimals = 2): number {
   const f = 10 ** decimals;
@@ -28,6 +29,8 @@ export interface PaperCashMove {
   rates?: FxRatesToNZD;
   cashNZD: number;
   shares: number;
+  /** Crypto quantities stay at 8 decimal places. Shares stay at 6. */
+  assetType?: "stock" | "crypto" | "metal";
 }
 
 export interface PaperCashResult {
@@ -50,12 +53,13 @@ export function applyPaperCashMove(input: PaperCashMove): PaperCashResult {
   if (!(quantity > 0)) return { ...unchanged, error: "Quantity must be greater than 0" };
   if (!(price != null && price > 0)) return { ...unchanged, error: "live price unavailable" };
   const rates = input.rates ?? BASELINE_FX_TO_NZD;
+  const qtyAsset = input.assetType || "stock";
   if (input.side === "sell") {
     if (quantity > shares + 1e-6) {
       return { ...unchanged, error: `You only hold ${formatQuantity(shares)}` };
     }
     const proceedsNZD = roundMoney(nzdAtBookRate(quantity * price - fees, input.currency, rates));
-    const left = round(shares - quantity, 6);
+    const left = roundHoldingQuantity(shares - quantity, qtyAsset);
     return {
       ok: true,
       cashNZD: round(cashNZD + proceedsNZD),
@@ -67,7 +71,7 @@ export function applyPaperCashMove(input: PaperCashMove): PaperCashResult {
   return {
     ok: true,
     cashNZD: round(cashNZD - costNZD),
-    shares: round(shares + quantity, 6),
+    shares: roundHoldingQuantity(shares + quantity, qtyAsset),
     cashDeltaNZD: round(-costNZD),
   };
 }
