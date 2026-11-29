@@ -5,6 +5,7 @@
 
 import { signalRowFromPick, type StoredSignalReport } from "@/lib/chat-signals";
 import { formatDisplayDate } from "@/lib/currency";
+import { PUBLIC_EQUITY_SOURCE } from "@/lib/data-sources";
 import { isTwelveRateLimitError } from "@/lib/daily-price-twelve";
 import { resolveExchange } from "@/lib/market-intel";
 import { captureBatchKey, captureBudgetFromEnv, captureWorkOrder, creditWaitMs, waitForCredits, type CaptureBudget } from "@/lib/daily-price-capture";
@@ -31,6 +32,7 @@ export interface DailyCloseRow {
   market: DailyMarket;
   symbol: string;
   close: number;
+  /** Price difference versus the previous close. Twelve Data bars store close minus that close, not a percent. */
   change: number | null;
   source: string;
   captured_at: string;
@@ -370,19 +372,42 @@ export interface SessionBoardRow {
   sessionDate: string;
   close: number | null;
   change: number | null;
+  /** "points" is a stored price difference. "percent" is the tape's changePct. */
+  changeKind: "points" | "percent" | null;
   source: string | null;
   captured_at: string | null;
   /** Set when the printed close belongs to an earlier session than `sessionDate`. */
   closeNote: string | null;
+  /** True when the price came from the tape, not a stored bar. Grading ignores these. */
+  fromTape: boolean;
 }
 
-/** A quote already served by /api/ticker. Not a stored bar. */
+/** A quote already served by /api/ticker. Not a stored bar. `change` is a percent. */
 export interface SessionTickerQuote {
   symbol: string;
   price: number;
   change: number | null;
   source: string;
-  quotedAt: string;
+  quotedAt: string | null;
+}
+
+/** The shape `tickerEquityQuotes` returns. `changePct` is a percent, not a price difference. */
+export function sessionTickerFromEquityQuotes(
+  quotes: readonly { symbol: string; quotedAt: string | null; price: number | null; changePct: number | null }[],
+  source = PUBLIC_EQUITY_SOURCE
+): SessionTickerQuote[] {
+  const out: SessionTickerQuote[] = [];
+  for (const quote of quotes) {
+    if (typeof quote.price !== "number" || !Number.isFinite(quote.price) || !(quote.price > 0)) continue;
+    out.push({
+      symbol: quote.symbol,
+      price: quote.price,
+      change: typeof quote.changePct === "number" && Number.isFinite(quote.changePct) ? quote.changePct : null,
+      source,
+      quotedAt: quote.quotedAt,
+    });
+  }
+  return out;
 }
 
 function newestPrior(rows: readonly DailyCloseRow[], session: string): DailyCloseRow | null {
@@ -410,20 +435,66 @@ export function sessionTableText(row: SessionBoardRow): { close: string; change:
     return { close: "gap", change: "gap", source: "gap" };
   }
   const note = row.closeNote ? ` (${row.closeNote})` : "";
+  const change =
+    row.change == null || !Number.isFinite(row.change)
+      ? "—"
+      : row.changeKind === "percent"
+        ? `${figure(row.change)}%`
+        : figure(row.change);
   return {
     close: `${figure(row.close)}${note}`,
-    change: row.change == null || !Number.isFinite(row.change) ? "—" : figure(row.change),
+    change,
     source: row.source?.trim() ? row.source : "—",
   };
 }
 
+function suffixStem(symbol: string): { stem: string; market: "NZX" | "ASX" } | null {
+  const key = symbol.trim().toUpperCase();
+  if (key.endsWith(".NZ")) return { stem: key.slice(0, -3), market: "NZX" };
+  if (key.endsWith(".AX")) return { stem: key.slice(0, -3), market: "ASX" };
+  return null;
+}
+
+/** Stems listed on both NZX and ASX (FPH, AIA, …) cannot take a bare tape key. */
+function unambiguousStems(names: readonly DirectoryName[]): Set<string> {
+  const owners = new Map<string, Set<string>>();
+  for (const name of names) {
+    const parsed = suffixStem(name.symbol);
+    if (!parsed) continue;
+    const set = owners.get(parsed.stem) ?? new Set<string>();
+    set.add(parsed.market);
+    owners.set(parsed.stem, set);
+  }
+  const single = new Set<string>();
+  for (const [stem, markets] of owners) {
+    if (markets.size === 1) single.add(stem);
+  }
+  return single;
+}
+
+function lookupTapeQuote(
+  ticker: ReadonlyMap<string, SessionTickerQuote>,
+  bareOk: ReadonlySet<string>,
+  market: DailyMarket,
+  symbol: string
+): SessionTickerQuote | undefined {
+  const key = symbol.trim().toUpperCase();
+  const direct = ticker.get(key);
+  if (direct) return direct;
+  // Live /api/ticker keys are the internal tickers (AIR.NZ, BHP.AX). A bare stem
+  // is only used when that stem belongs to one market, so FPH.NZ never takes FPH.AX.
+  const parsed = suffixStem(key);
+  if (!parsed || parsed.market !== market || !bareOk.has(parsed.stem)) return undefined;
+  return ticker.get(parsed.stem);
+}
+
 /**
  * One row per directory name.
- * A stored bar for the completed session wins. Otherwise the ticker quote for
- * that session is the close. A symbol with neither shows its previous close,
- * labelled with that date, including when the ticker quote is from an earlier
- * session. TAPE-STALE-CLOSE drops that older print on the header tape. This
- * board keeps it. A ticker price is never left as a gap.
+ * A stored bar for the completed session wins. Otherwise a tape quote dated on
+ * that session is the close. A quote dated later (a live print before the
+ * close) or with no quote time is not a close. A symbol with neither shows its
+ * previous close, labelled with that date. TAPE-STALE-CLOSE drops that older
+ * print on the header tape. This board keeps it.
  */
 export function buildSessionBoard(input: {
   now: Date;
@@ -445,40 +516,53 @@ export function buildSessionBoard(input: {
     if (!symbol || typeof quote.price !== "number" || !Number.isFinite(quote.price) || !(quote.price > 0)) continue;
     ticker.set(symbol, quote);
   }
+  const bareOk = unambiguousStems(names);
   return names.map((name) => {
     const stored = byKey.get(`${name.market}|${name.symbol.toUpperCase()}`) ?? [];
     const sessionDate = lastCompletedSessionDate(name.market, input.now);
     const onSession = canonicalRow(stored.filter((row) => row.date === sessionDate));
-    const quote = ticker.get(name.symbol.toUpperCase());
+    const quote = lookupTapeQuote(ticker, bareOk, name.market, name.symbol);
     const quotedAt = quote?.quotedAt ? new Date(quote.quotedAt) : null;
-    const quoteDate = quotedAt ? exchangeCalendarDate(name.market, quotedAt) : null;
-    const fromQuote = quote
-      ? {
-          date: quoteDate ?? sessionDate,
-          close: quote.price,
-          change: finiteChange(quote.change),
-          source: quote.source.trim() || null,
-          captured_at: null,
-        }
-      : null;
+    const quoteDate = quotedAt && !Number.isNaN(quotedAt.getTime()) ? exchangeCalendarDate(name.market, quotedAt) : null;
+    const fromQuote =
+      quote && quoteDate
+        ? {
+            date: quoteDate,
+            close: quote.price,
+            change: finiteChange(quote.change),
+            changeKind: "percent" as const,
+            source: quote.source.trim() || null,
+            captured_at: null,
+            fromTape: true,
+          }
+        : null;
     const prior = newestPrior(stored, sessionDate);
     const fromStore = (row: DailyCloseRow, date: string) => ({
       date,
       close: row.close,
       change: row.change,
+      changeKind: "points" as const,
       source: row.source,
       captured_at: row.captured_at,
+      fromTape: false,
     });
-    // A ticker print for the completed session beats an older stored bar.
-    // An older ticker print is the previous close, kept even when the header
-    // tape drops it. The newer of that print and the stored previous close wins.
-    let chosen: { date: string; close: number; change: number | null; source: string | null; captured_at: string | null } | null =
-      null;
+    // A tape print is a close only when its exchange date is the completed session
+    // or an earlier one. A later print is still intraday. No quote time is not a close.
+    const tapeOnSession = fromQuote && quoteDate === sessionDate ? fromQuote : null;
+    const tapePrior = fromQuote && quoteDate && quoteDate < sessionDate ? fromQuote : null;
+    let chosen: {
+      date: string;
+      close: number;
+      change: number | null;
+      changeKind: "points" | "percent";
+      source: string | null;
+      captured_at: string | null;
+      fromTape: boolean;
+    } | null = null;
     if (onSession) chosen = fromStore(onSession, sessionDate);
-    else if (fromQuote && quoteDate === sessionDate) chosen = { ...fromQuote, date: sessionDate };
-    else if (fromQuote && quoteDate && quoteDate < sessionDate && (!prior || quoteDate > prior.date)) chosen = fromQuote;
+    else if (tapeOnSession) chosen = tapeOnSession;
+    else if (tapePrior && (!prior || quoteDate! > prior.date)) chosen = tapePrior;
     else if (prior) chosen = fromStore(prior, prior.date);
-    else chosen = fromQuote;
     return {
       market: name.market,
       symbol: name.symbol,
@@ -488,9 +572,11 @@ export function buildSessionBoard(input: {
       sessionDate,
       close: chosen?.close ?? null,
       change: chosen?.change ?? null,
+      changeKind: chosen?.changeKind ?? null,
       source: chosen?.source ?? null,
       captured_at: chosen?.captured_at ?? null,
       closeNote: chosen ? closeNoteFor(chosen.date, sessionDate) : null,
+      fromTape: chosen?.fromTape ?? false,
     };
   });
 }
@@ -634,7 +720,8 @@ export function comparisonCsv(lines: readonly ComparisonLine[]): string {
 export function boardToComparison(board: readonly SessionBoardRow[], predictions: readonly PredictionRef[]): ComparisonLine[] {
   const closes: DailyCloseRow[] = [];
   for (const row of board) {
-    if (row.close == null || !row.source || !row.captured_at) continue;
+    // Tape prices are not stored closes. Grading a signal against them would mix a live quote into the report.
+    if (row.fromTape || row.close == null || !row.source || !row.captured_at) continue;
     closes.push({
       date: row.date,
       market: row.market,
@@ -648,6 +735,7 @@ export function boardToComparison(board: readonly SessionBoardRow[], predictions
   const joined = joinClosesAndPredictions(closes, predictions);
   const seen = new Set(joined.map((line) => `${line.date}|${line.symbol}`));
   for (const row of board) {
+    if (row.fromTape) continue;
     const key = `${row.date}|${row.symbol}`;
     if (seen.has(key)) continue;
     joined.push({

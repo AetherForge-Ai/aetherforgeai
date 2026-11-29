@@ -10,9 +10,9 @@ import {
   boardToComparison,
   buildSessionBoard,
   sessionTableText,
+  sessionTickerFromEquityQuotes,
   type ComparisonLine,
   type SessionBoardRow,
-  type SessionTickerQuote,
 } from "@/lib/daily-price-history";
 import { loadReportPredictions, readDailyPriceHistory } from "@/lib/daily-price-history.server";
 import { canReadTwelveData } from "@/lib/daily-price-twelve";
@@ -58,7 +58,11 @@ export default async function DailyPricesPage() {
   ]);
   const predictions = user && !user.identityConflict ? await loadReportPredictions(user._id) : [];
   const now = new Date();
-  const board = buildSessionBoard({ now, rows: history.ok ? history.rows : [], ticker: tickerCloses(tape) });
+  const board = buildSessionBoard({
+    now,
+    rows: history.ok ? history.rows : [],
+    ticker: sessionTickerFromEquityQuotes(tape, PUBLIC_EQUITY_SOURCE),
+  });
   const comparison = boardToComparison(board, predictions);
   const account = shellUser(user);
 
@@ -74,7 +78,7 @@ export default async function DailyPricesPage() {
         <p className="mt-2 max-w-3xl text-sm text-muted-foreground">
           Latest session close and change for the NZX 50, ASX 200, Dow Jones and Nasdaq, and the constituent lists
           already used on AetherForge. After the close, a price the market tape already has is shown here. A date after
-          the price is the previous close. A gap means that close was not stored and the tape has no price.
+          the price is the previous close. A change with % is the tape's percent move. A change without % is the stored price difference. A gap means that close was not stored and the tape has no close for that session.
         </p>
         {!history.ok ? (
           <p className="mt-4 rounded-2xl border border-border/70 bg-card/50 px-4 py-3 text-sm" role="status">
@@ -107,23 +111,6 @@ export default async function DailyPricesPage() {
       </div>
     </AppShell>
   );
-}
-
-function tickerCloses(
-  quotes: Awaited<ReturnType<typeof tickerEquityQuotes>>
-): SessionTickerQuote[] {
-  const out: SessionTickerQuote[] = [];
-  for (const quote of quotes) {
-    if (typeof quote.price !== "number" || !Number.isFinite(quote.price) || !(quote.price > 0) || !quote.quotedAt) continue;
-    out.push({
-      symbol: quote.symbol,
-      price: quote.price,
-      change: typeof quote.changePct === "number" && Number.isFinite(quote.changePct) ? quote.changePct : null,
-      source: PUBLIC_EQUITY_SOURCE,
-      quotedAt: quote.quotedAt,
-    });
-  }
-  return out;
 }
 
 function MarketTable({ market, rows }: { market: Exchange; rows: SessionBoardRow[] }) {

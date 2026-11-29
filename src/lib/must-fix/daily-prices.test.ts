@@ -4,9 +4,11 @@ import { signalRowFromPick } from "@/lib/chat-signals";
 import { dailyPriceDirectory } from "@/lib/daily-price-directory";
 import {
   appendDailyClose,
+  boardToComparison,
   buildSessionBoard,
   captureDailyCloses,
   sessionTableText,
+  sessionTickerFromEquityQuotes,
   comparisonCsv,
   exactBars,
   joinClosesAndPredictions,
@@ -733,6 +735,103 @@ describe("DAILY-PRICES-GAP session close after 17:00", () => {
     expect(page).toContain("tickerEquityQuotes()");
     expect(page).toContain("sessionTableText");
     expect(page).not.toContain('row.source ?? "gap"');
+  });
+
+  it("prints a tape percent with % and a stored price change without one", () => {
+    const stored = airAt("2026-11-27T04:30:00.000Z", [], [thursday]);
+    const tape = airAt("2026-11-27T04:30:00.000Z", [quote("2026-11-27T04:00:00.000Z", 0.59, -1.2)]);
+    expect(stored.change).toBe(0.01);
+    expect(sessionTableText(stored).change).not.toContain("%");
+    expect(tape.change).toBe(-1.2);
+    expect(sessionTableText(tape).change).toContain("%");
+  });
+
+  it("at 14:00 NZDT does not present a live quote as the close", () => {
+    const live = quote("2026-11-27T01:00:00.000Z", 0.6, 1.5);
+    const empty = airAt("2026-11-27T01:00:00.000Z", [live]);
+    expect(empty.close).toBeNull();
+    expect(empty.change).toBeNull();
+    expect(empty.source).toBeNull();
+    expect(sessionTableText(empty).close).toBe("gap");
+    const prior = airAt("2026-11-27T01:00:00.000Z", [live], [thursday]);
+    expect(prior).toMatchObject({ date: "2026-11-26", close: 0.57, change: 0.01, source: "fixture" });
+    expect(sessionTableText(prior).change).not.toContain("%");
+  });
+
+  it("drops a tape quote with no quote time", () => {
+    const undated = { symbol: "AIR.NZ", price: 0.59, change: -1.2, source: PUBLIC_EQUITY_SOURCE, quotedAt: null as unknown as string };
+    const row = airAt("2026-11-27T04:30:00.000Z", [undated]);
+    expect(row.close).toBeNull();
+    expect(sessionTableText(row)).toEqual({ close: "gap", change: "gap", source: "gap" });
+    const kept = airAt("2026-11-27T04:30:00.000Z", [undated], [thursday]);
+    expect(kept).toMatchObject({ date: "2026-11-26", close: 0.57, source: "fixture" });
+  });
+
+  it("matches tape symbols to directory symbols, including a bare AIR and BHP.AX", () => {
+    // 18:30 NZDT is 16:30 in Sydney, so both the NZX and ASX sessions have closed.
+    // tickerEquityQuotes emits { symbol, quotedAt, price, changePct }. Live keys are the
+    // internal tickers fetchLiveQuotes writes (AIR.NZ, BHP.AX), not Twelve's bare stem.
+    const quotedAt = "2026-11-27T04:00:00.000Z";
+    const asxAt = "2026-11-27T05:00:00.000Z";
+    const names = [
+      AIR,
+      { market: "ASX" as const, symbol: "BHP.AX", name: "BHP Group", role: "constituent" as const },
+      { market: "NZX" as const, symbol: "FPH.NZ", name: "Fisher & Paykel Healthcare", role: "constituent" as const },
+      { market: "ASX" as const, symbol: "FPH.AX", name: "Fisher & Paykel Healthcare", role: "constituent" as const },
+    ];
+    const now = new Date("2026-11-27T05:30:00.000Z");
+    const live = sessionTickerFromEquityQuotes([
+      { symbol: "AIR.NZ", quotedAt, price: 0.59, changePct: -1.2 },
+      { symbol: "BHP.AX", quotedAt: asxAt, price: 42.1, changePct: 0.4 },
+      { symbol: "FPH.NZ", quotedAt, price: 36.2, changePct: 0.5 },
+      { symbol: "FPH.AX", quotedAt: asxAt, price: 30.1, changePct: -0.3 },
+    ]);
+    const board = buildSessionBoard({ now, rows: [], names, ticker: live });
+    expect(board.find((row) => row.symbol === "AIR.NZ")?.close).toBe(0.59);
+    expect(sessionTableText(board.find((row) => row.symbol === "AIR.NZ")!).change).toContain("%");
+    expect(board.find((row) => row.symbol === "BHP.AX")?.close).toBe(42.1);
+    expect(board.find((row) => row.symbol === "FPH.NZ")?.close).toBe(36.2);
+    expect(board.find((row) => row.symbol === "FPH.AX")?.close).toBe(30.1);
+
+    const bare = sessionTickerFromEquityQuotes([
+      { symbol: "AIR", quotedAt, price: 0.585, changePct: 0.4 },
+      { symbol: "BHP", quotedAt: asxAt, price: 41, changePct: -0.2 },
+      { symbol: "FPH", quotedAt, price: 99, changePct: 1 },
+    ]);
+    const aliased = buildSessionBoard({ now, rows: [], names, ticker: bare });
+    expect(aliased.find((row) => row.symbol === "AIR.NZ")?.close).toBe(0.585);
+    expect(aliased.find((row) => row.symbol === "BHP.AX")?.close).toBe(41);
+    expect(aliased.find((row) => row.symbol === "FPH.NZ")?.close).toBeNull();
+    expect(aliased.find((row) => row.symbol === "FPH.AX")?.close).toBeNull();
+  });
+
+  it("does not grade a report signal against a tape price", () => {
+    const tape = airAt("2026-11-27T04:30:00.000Z", [quote("2026-11-27T04:00:00.000Z", 0.59, -1.2)]);
+    const graded = boardToComparison(
+      [{ ...tape, captured_at: "2026-11-27T04:00:00.000Z", fromTape: true }],
+      [{ date: "2026-11-27", market: "NZX", symbol: "AIR.NZ", label: "Sell", predictedPrice: 0.5, origin: "report", asOf: "2026-11-27T01:00:00.000Z" }]
+    );
+    const line = graded.find((row) => row.symbol === "AIR.NZ");
+    expect(line?.predictedPrice).toBe(0.5);
+    expect(line?.close).toBeNull();
+    expect(line?.source).toBeNull();
+    expect(comparisonCsv(graded)).not.toContain("0.59");
+  });
+
+  it("reads the same equity cache /api/ticker writes and does not fetch upstream", () => {
+    const page = read("src/app/markets/daily-prices/page.tsx");
+    const ticker = read("src/lib/public-ticker.ts");
+    const start = ticker.indexOf("export async function tickerEquityQuotes");
+    const end = ticker.indexOf("export async function lastGoodEquityAt");
+    const fn = ticker.slice(start, end);
+    expect(page).toContain("tickerEquityQuotes()");
+    expect(page).not.toContain("fetchLiveQuotes");
+    expect(page).not.toContain("loadPublicTicker");
+    expect(page).not.toContain("twelvedata");
+    expect(fn).toContain("edgeEquityGet");
+    expect(fn).not.toContain("fetch");
+    expect(fn).not.toContain("twelvedata");
+    expect(ticker).toContain("https://af-internal.invalid/ticker-equity-last-good");
   });
 });
 
