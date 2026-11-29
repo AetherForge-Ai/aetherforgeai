@@ -25,8 +25,10 @@ import {
   formatPriceInput,
   formatQuantity,
   formatSignedMoney,
+  formatUnitPrice,
   type CurrencyCode,
 } from "@/lib/currency";
+import { AMOUNT_NO_PRICE_NOTE, isFailedQuantityEntry, nzdUnitPrice, quantityEntryFromCashAmount } from "@/lib/holding-amount";
 import { aucklandYmd } from "@/lib/entitlements";
 import { executedAtForLedger } from "@/lib/executed-at";
 import { openingFx } from "@/lib/reviewed-book";
@@ -155,6 +157,8 @@ export function RecordTransactionPanel({
   const [asset, setAsset] = useState<AssetHit | null>(null);
   const [date, setDate] = useState(today);
   const [quantity, setQuantity] = useState("");
+  const [entryMode, setEntryMode] = useState<"quantity" | "amount">("quantity");
+  const [cashAmount, setCashAmount] = useState("");
   const [price, setPrice] = useState("");
   const [currency, setCurrency] = useState<CurrencyCode>("NZD");
   const [fxRate, setFxRate] = useState("");
@@ -234,6 +238,8 @@ export function RecordTransactionPanel({
     setAsset(cashKind ? null : seeded);
     setMetalId(cashKind ? undefined : seed?.metalSourceId);
     setQuantity("");
+    setEntryMode("quantity");
+    setCashAmount("");
     const startPrice = cashKind || !(seed?.price && seed.price > 0) ? "" : formatPriceInput(seed.price);
     setPrice(startPrice);
     const cur = cashKind || !seeded ? "NZD" : currencyForTicker(seeded.symbol, seeded.assetType);
@@ -375,12 +381,32 @@ export function RecordTransactionPanel({
   const showAsset = kind === "buy" || kind === "sell" || kind === "dividend" || kind === "opening_balance" || kind === "correction";
   const showQty = kind === "buy" || kind === "sell" || kind === "correction" || (kind === "opening_balance" && !!asset);
   const cashMovement = !showQty;
+  const offerCashAmount =
+    (kind === "buy" || (kind === "opening_balance" && !!asset)) && asset?.assetType !== "metal";
+  const nzdPrice = nzdUnitPrice(Number(price), currency, currency === "NZD" ? 1 : Number(fxRate));
+  const cashSizing =
+    entryMode === "amount" && offerCashAmount
+      ? quantityEntryFromCashAmount({
+          amount: cashAmount,
+          price: Number(price),
+          currency,
+          fxRate: currency === "NZD" ? 1 : Number(fxRate),
+          assetType: asset?.assetType === "crypto" ? "crypto" : "stock",
+        })
+      : null;
+  const quantityForBook = cashSizing ? (cashSizing.ok ? cashSizing.quantity : 0) : Number(quantity) || 0;
+  const quantityRawForBook =
+    cashSizing == null ? quantity : cashSizing.ok ? String(cashSizing.quantity) : cashAmount.trim() || "0";
+
+  useEffect(() => {
+    if (entryMode === "amount" && (!offerCashAmount || !nzdPrice)) setEntryMode("quantity");
+  }, [entryMode, offerCashAmount, nzdPrice]);
 
   useEffect(() => {
     if (feeDirty) return;
-    const next = suggestedFee(kind, Number(quantity) || 0, Number(price) || 0);
+    const next = suggestedFee(kind, quantityForBook, Number(price) || 0);
     setFee(next.toFixed(2));
-  }, [kind, quantity, price, feeDirty]);
+  }, [kind, quantityForBook, price, feeDirty]);
 
   useEffect(() => {
     if (!open || fxDirty || step === "review") return;
@@ -505,7 +531,7 @@ export function RecordTransactionPanel({
       date,
       asset: cashOnly ? undefined : asset?.symbol,
       assetName: cashOnly ? undefined : asset?.name,
-      quantity: cashOnly ? 0 : Number(quantity) || 0,
+      quantity: cashOnly ? 0 : quantityForBook,
       price: Number(price) || 0,
       fee: Number(fee) || 0,
       currency: cashOnly || cashMovement ? "NZD" : currency,
@@ -532,6 +558,10 @@ export function RecordTransactionPanel({
       setProblems(["The exchange rate is still loading. Wait for today's rate, or type the one from your broker."]);
       return;
     }
+    if (entryMode === "amount" && offerCashAmount && isFailedQuantityEntry(cashSizing)) {
+      setProblems([cashSizing.message]);
+      return;
+    }
     let known = bookKnown || cashKnown;
     let balance = known ? (bookKnown ? bookCash : cash) : cash;
     if (!known) {
@@ -556,9 +586,9 @@ export function RecordTransactionPanel({
       type: kind,
       date,
       today,
-      quantity: Number(quantity) || 0,
+      quantity: quantityForBook,
       price: Number(price) || 0,
-      quantityRaw: showQty ? quantity : undefined,
+      quantityRaw: showQty ? quantityRawForBook : undefined,
       priceRaw: price,
       held: held?.quantity || 0,
       firstBuyDate: first || null,
@@ -856,9 +886,9 @@ export function RecordTransactionPanel({
       type: kind,
       date,
       today,
-      quantity: Number(quantity) || 0,
+      quantity: quantityForBook,
       price: Number(price) || 0,
-      quantityRaw: showQty ? quantity : undefined,
+      quantityRaw: showQty ? quantityRawForBook : undefined,
       priceRaw: price,
       held: held?.quantity || 0,
       hasAsset: !!asset,
@@ -888,6 +918,11 @@ export function RecordTransactionPanel({
             <ReviewRow label="Asset" value={preview.assetName && preview.assetName !== preview.asset ? `${preview.asset} · ${preview.assetName}` : preview.asset} />
           ) : null}
           <ReviewRow label="Date" value={formatDisplayDate(preview.date)} />
+          {showQty && entryMode === "amount" && cashSizing?.ok ? (
+            <p className="text-sm" data-testid="record-sized-quantity">
+              {formatNzd(cashSizing.amountNzd)} ÷ {formatUnitPrice(cashSizing.priceNzd, "NZD")} = {formatQuantity(cashSizing.quantity)}
+            </p>
+          ) : null}
           {showQty ? <ReviewRow label={asset?.assetType === "metal" ? "Ounces" : "Quantity"} value={formatQuantity(preview.quantity)} /> : null}
           <ReviewRow
             label={showQty ? "Price" : "Amount"}
@@ -1097,17 +1132,79 @@ export function RecordTransactionPanel({
             </div>
             {showQty ? (
               <div className="space-y-1.5">
-                <Label htmlFor="record-qty">{asset?.assetType === "metal" ? "Ounces" : "Quantity"}</Label>
-                <Input
-                  id="record-qty"
-                  inputMode="decimal"
-                  value={quantity}
-                  placeholder={asset?.assetType === "metal" ? "Ounces, for example 0.5" : "How many units"}
-                  onChange={(e) => {
-                    setQuantity(e.target.value);
-                    setProblems([]);
-                  }}
-                />
+                {offerCashAmount ? (
+                  <div className="flex flex-wrap gap-1.5" role="group" aria-label="Quantity or amount">
+                    <button
+                      type="button"
+                      onClick={() => setEntryMode("quantity")}
+                      className={cn(
+                        "rounded-lg border px-2.5 py-1.5 text-xs font-semibold",
+                        entryMode !== "amount" ? "border-primary bg-primary/10 text-primary" : "border-border/70 text-muted-foreground"
+                      )}
+                      aria-pressed={entryMode !== "amount"}
+                    >
+                      Quantity
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!nzdPrice}
+                      aria-describedby={!nzdPrice ? "record-amount-note" : undefined}
+                      onClick={() => setEntryMode("amount")}
+                      className={cn(
+                        "rounded-lg border px-2.5 py-1.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50",
+                        entryMode === "amount" ? "border-primary bg-primary/10 text-primary" : "border-border/70 text-muted-foreground"
+                      )}
+                      aria-pressed={entryMode === "amount"}
+                    >
+                      Amount (NZD)
+                    </button>
+                  </div>
+                ) : null}
+                {offerCashAmount && !nzdPrice ? (
+                  <p id="record-amount-note" className="text-xs text-muted-foreground">
+                    {AMOUNT_NO_PRICE_NOTE}
+                  </p>
+                ) : null}
+                {entryMode === "amount" && offerCashAmount && nzdPrice ? (
+                  <>
+                    <Label htmlFor="record-amount-nzd">Amount (NZD)</Label>
+                    <Input
+                      id="record-amount-nzd"
+                      inputMode="decimal"
+                      value={cashAmount}
+                      placeholder="Amount in NZ dollars"
+                      onChange={(e) => {
+                        setCashAmount(e.target.value);
+                        setProblems([]);
+                      }}
+                    />
+                    {cashSizing?.ok ? (
+                      <p className="text-xs text-muted-foreground" data-testid="record-sized-quantity">
+                        {formatNzd(cashSizing.amountNzd)} ÷ {formatUnitPrice(cashSizing.priceNzd, "NZD")} = {formatQuantity(cashSizing.quantity)}
+                      </p>
+                    ) : cashAmount.trim() && isFailedQuantityEntry(cashSizing) ? (
+                      <p role="alert" className="text-xs text-rose-700">
+                        {cashSizing.message}
+                      </p>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">Divided by the current price before anything is saved.</p>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <Label htmlFor="record-qty">{asset?.assetType === "metal" ? "Ounces" : "Quantity"}</Label>
+                    <Input
+                      id="record-qty"
+                      inputMode="decimal"
+                      value={quantity}
+                      placeholder={asset?.assetType === "metal" ? "Ounces, for example 0.5" : "How many units"}
+                      onChange={(e) => {
+                        setQuantity(e.target.value);
+                        setProblems([]);
+                      }}
+                    />
+                  </>
+                )}
               </div>
             ) : (
               <div className="space-y-1.5">

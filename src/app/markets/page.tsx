@@ -4,6 +4,7 @@ import { MarketsAccountPending } from "@/components/markets/MarketsAccountPendin
 import type { Metadata } from "next";
 import { getCurrentUser } from "@/lib/session";
 import { AppShell } from "@/components/AppShell";
+import { MarketsIndexPending } from "@/components/dashboard/MarketsIndexPending";
 import { MarketsPageContent } from "@/components/dashboard/MarketsPageContent";
 import { parseMarketsTab } from "@/lib/market-detail-routes";
 import { ensureCryptoTab, loadPublicMarketIndex } from "@/lib/public-market-index";
@@ -63,14 +64,6 @@ function MarketsTimeout() {
     <div className="mx-auto max-w-3xl p-6">
       <h1 className="text-xl font-semibold">Markets</h1>
       <p className="mt-2 text-sm opacity-80">Prices are taking longer than usual to load. Refresh the page in a few seconds.</p>
-    </div>
-  );
-}
-
-function MarketsIndexPending() {
-  return (
-    <div className="mx-auto max-w-3xl p-6" aria-busy="true">
-      <h1 className="text-xl font-semibold">Markets</h1>
     </div>
   );
 }
