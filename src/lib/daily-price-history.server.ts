@@ -86,7 +86,7 @@ export async function readDailyPriceHistory(
     const rows: DailyCloseRow[] = [];
     for (const list of grouped.values()) {
       const chosen = canonicalRow(list);
-      if (chosen) rows.push(chosen);
+      if (chosen && !isCreditReceipt(chosen.symbol)) rows.push(chosen);
     }
     return { ok: true, rows };
   } catch (err) {

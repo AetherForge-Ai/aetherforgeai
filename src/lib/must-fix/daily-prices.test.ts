@@ -1,11 +1,13 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { signalRowFromPick } from "@/lib/chat-signals";
 import { dailyPriceDirectory } from "@/lib/daily-price-directory";
 import {
   appendDailyClose,
   buildSessionBoard,
+  boardToComparison,
   captureDailyCloses,
+  creditReceiptSymbol,
   creditsChargedToday,
   dailyPricesLogLine,
   comparisonCsv,
@@ -945,4 +947,132 @@ describe("DAILY-PRICES-CAPTURE-1 late fires, errors, and the 60s budget", () => 
     expect(held.credits).toBe(0);
     expect(held.deferred).toBe(1);
   });
+
+  it("a new isolate does not reuse receipt symbols and an unrecorded receipt stops the run", async () => {
+    const now = utcForAuckland(2026, 1, 15, 18, 30)!;
+    const captured = now.toISOString();
+    const receiptRow = (symbol: string): DailyCloseRow => ({
+      date: "2026-01-15",
+      market: "NZX",
+      symbol,
+      close: 1,
+      change: null,
+      source: "twelve-data",
+      captured_at: captured,
+    });
+    vi.resetModules();
+    const first = await import("@/lib/daily-price-history");
+    const seeded = first.memoryDailyPriceStore();
+    for (let nonce = 1; nonce <= 8; nonce += 1) {
+      for (let seq = 1; seq <= 8; seq += 1) {
+        const symbol = `#${nonce.toString(36)}${seq.toString(36)}`;
+        expect(await first.appendDailyClose(seeded, receiptRow(symbol), DAILY_PRICE_FEEDS)).toBe("inserted");
+      }
+    }
+    const prior = new Set((await seeded.list()).map((row) => row.symbol));
+    expect(prior.size).toBe(64);
+    vi.resetModules();
+    const second = await import("@/lib/daily-price-history");
+    const spent = await second.captureDailyCloses({
+      now,
+      store: seeded,
+      feeds: DAILY_PRICE_FEEDS,
+      names: [nzName("AIR.NZ"), nzName("FPH.NZ")],
+      sessions: 1,
+      creditsAlreadyUsed: second.creditsChargedToday(await seeded.list(), now),
+      nowMs: () => now.getTime(),
+      readBatch: async () => {
+        throw new Error("upstream");
+      },
+    });
+    const afterSpend = await seeded.list();
+    const fresh = afterSpend.filter((row) => !prior.has(row.symbol));
+    expect(spent.credits).toBe(2);
+    expect(fresh).toHaveLength(2);
+    expect(fresh.every((row) => /^#[0-9A-F]{32}$/.test(row.symbol))).toBe(true);
+    expect(new Set(afterSpend.map((row) => row.symbol)).size).toBe(afterSpend.length);
+    expect(second.creditsChargedToday(afterSpend, now)).toBe(66);
+
+    const full = second.memoryDailyPriceStore();
+    for (let i = 0; i < 500; i += 1) {
+      expect(await second.appendDailyClose(full, receiptRow(second.creditReceiptSymbol()), DAILY_PRICE_FEEDS)).toBe("inserted");
+    }
+    expect(second.creditsChargedToday(await full.list(), now)).toBe(500);
+    vi.resetModules();
+    const third = await import("@/lib/daily-price-history");
+    let calls = 0;
+    const capped = await third.captureDailyCloses({
+      now,
+      store: full,
+      feeds: DAILY_PRICE_FEEDS,
+      names: [nzName("AIR.NZ"), nzName("FPH.NZ"), nzName("MEL.NZ")],
+      sessions: 1,
+      creditsAlreadyUsed: third.creditsChargedToday(await full.list(), now),
+      nowMs: () => now.getTime(),
+      readBatch: async () => {
+        calls += 1;
+        throw new Error("upstream");
+      },
+    });
+    expect(calls).toBe(0);
+    expect(capped.credits).toBe(0);
+    expect(capped.deferred).toBe(3);
+    expect(third.creditsChargedToday(await full.list(), now)).toBe(500);
+    expect(new Set((await full.list()).map((row) => row.symbol)).size).toBe(500);
+
+    const symbol = creditReceiptSymbol();
+    expect(symbol).toMatch(/^#[0-9a-f]{32}$/);
+    expect(idemKey("2026-01-15", "NASDAQ", symbol).length).toBeLessThanOrEqual(60);
+
+    const backing = memoryDailyPriceStore();
+    let storedReceipts = 0;
+    const blocking = {
+      async find(date: string, market: string, symbolKey: string) {
+        const hit = await backing.find(date, market, symbolKey);
+        if (hit) return hit;
+        if (isCreditReceipt(symbolKey) && storedReceipts >= 1) return receiptRow(symbolKey);
+        return null;
+      },
+      async insert(row: DailyCloseRow) {
+        if (isCreditReceipt(row.symbol)) storedReceipts += 1;
+        await backing.insert(row);
+      },
+      list: () => backing.list(),
+    };
+    let blockedCalls = 0;
+    const stopped = await captureDailyCloses({
+      now,
+      store: blocking,
+      feeds: DAILY_PRICE_FEEDS,
+      names: [nzName("A.NZ"), nzName("B.NZ"), nzName("C.NZ"), nzName("D.NZ")],
+      sessions: 1,
+      budget: { creditsPerMinute: 8, maxCreditsPerRun: 8, batchSize: 2, budgetMs: 60_000, dailyCreditCeiling: 500 },
+      nowMs: () => now.getTime(),
+      readBatch: async () => {
+        blockedCalls += 1;
+        throw new TwelveCallError("timeout", null);
+      },
+    });
+    expect(blockedCalls).toBe(1);
+    expect(stopped.credits).toBe(2);
+    expect(stopped.deferred).toBe(2);
+    expect(storedReceipts).toBe(1);
+
+    const air: DailyCloseRow = { date: "2026-01-15", market: "NZX", symbol: "AIR.NZ", close: 0.62, change: null, source: "twelve-data", captured_at: captured };
+    const lines = joinClosesAndPredictions([receiptRow("#AABB"), air], []);
+    expect(lines.map((line) => line.symbol)).toEqual(["AIR.NZ"]);
+    const board = buildSessionBoard({ now, rows: [receiptRow("#AABB"), air], names: [nzName("AIR.NZ")] });
+    expect(board.map((row) => row.symbol)).toEqual(["AIR.NZ"]);
+    expect(board[0].close).toBe(0.62);
+    expect(comparisonCsv(boardToComparison(board, []))).not.toContain("#");
+    const state = createHistoryReadState();
+    absorbHistoryPage(state, [receiptRow("#AABB"), air], 2, HISTORY_PAGE_SIZE);
+    expect(state.kept.map((row) => row.symbol)).toEqual(["AIR.NZ"]);
+    const server = read("src/lib/daily-price-history.server.ts");
+    expect(server).toContain("if (chosen && !isCreditReceipt(chosen.symbol))");
+    expect(server).toContain("isCreditReceipt(row.symbol)");
+    expect(read("src/app/markets/daily-prices/page.tsx")).toContain("buildSessionBoard({ now, rows: history.ok ? history.rows : [] })");
+    expect(read("src/app/markets/daily-prices/export/route.ts")).toContain("comparisonCsv(boardToComparison(board, predictions))");
+    expect(read("src/app/api/cron/daily-prices/route.ts")).toContain("creditsAlreadyUsed: stored.creditsToday");
+  }, 20_000);
 });

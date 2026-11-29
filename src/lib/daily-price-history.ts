@@ -43,12 +43,19 @@ export interface DailyPriceStore {
 export type AppendResult = "inserted" | "exists" | "rejected";
 
 const MARKETS = new Set<DailyMarket>(["NZX", "ASX", "DOW", "NASDAQ"]);
-let receiptNonce = 0;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-/** A spent Twelve Data credit with no stored close. Not a price. The board and the history read skip it. */
+/** A spent Twelve Data credit. Not a price. Every close-table reader skips a symbol that starts with `#`. */
 export function isCreditReceipt(symbol: string): boolean {
   return symbol.trim().startsWith("#");
+}
+
+/**
+ * One receipt id per call, unique across isolates. `#` plus 32 hex chars.
+ * idem_key stays under 60 characters (`date|market|symbol`), inside a short string field.
+ */
+export function creditReceiptSymbol(): string {
+  return `#${crypto.randomUUID().replace(/-/g, "")}`;
 }
 
 /**
@@ -335,25 +342,27 @@ export async function captureDailyCloses(args: {
     });
     const queue = [...pending];
     let stop = false;
-    let receiptSeq = 0;
+    let receiptBlocked = false;
     const noteReceipt = async (name: DirectoryName, sessionDate: string) => {
       if (feed.id !== TWELVE_DATA_SOURCE) return;
-      receiptSeq += 1;
-      receiptNonce += 1;
-      const symbol = `#${receiptNonce.toString(36)}${receiptSeq.toString(36)}`;
-      await appendDailyClose(
-        args.store,
-        {
-          date: sessionDate || aucklandWall(args.now).iso,
-          market: name.market,
-          symbol,
-          close: 1,
-          change: null,
-          source: feed.id,
-          captured_at: new Date(nowMs()).toISOString(),
-        },
-        args.feeds
-      );
+      try {
+        const result = await appendDailyClose(
+          args.store,
+          {
+            date: sessionDate || aucklandWall(args.now).iso,
+            market: name.market,
+            symbol: creditReceiptSymbol(),
+            close: 1,
+            change: null,
+            source: feed.id,
+            captured_at: new Date(nowMs()).toISOString(),
+          },
+          args.feeds
+        );
+        if (result !== "inserted") receiptBlocked = true;
+      } catch {
+        receiptBlocked = true;
+      }
     };
     while (queue.length) {
       if (captureBudgetSpent(started, nowMs(), budget.budgetMs)) {
@@ -458,6 +467,12 @@ export async function captureDailyCloses(args: {
           }
         }
         if (called) await noteReceipt(name, sessionDate);
+      }
+      // A receipt that did not insert is an unrecorded spend. Do not call Twelve Data again.
+      if (receiptBlocked) {
+        deferred += queue.length;
+        stop = true;
+        break;
       }
     }
     if (stop) break;
@@ -591,6 +606,7 @@ export function joinClosesAndPredictions(
   const map = new Map<string, Acc>();
   const keyOf = (date: string, symbol: string) => `${date}|${symbol.toUpperCase()}`;
   for (const row of closes) {
+    if (isCreditReceipt(row.symbol)) continue;
     const key = keyOf(row.date, row.symbol);
     const acc = map.get(key) ?? { close: null, prediction: null };
     const current = acc.close;
