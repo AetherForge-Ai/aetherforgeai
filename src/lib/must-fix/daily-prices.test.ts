@@ -6,8 +6,10 @@ import {
   appendDailyClose,
   buildSessionBoard,
   captureDailyCloses,
+  creditsChargedToday,
   dailyPricesLogLine,
   comparisonCsv,
+  isCreditReceipt,
   exactBars,
   joinClosesAndPredictions,
   memoryDailyPriceStore,
@@ -135,6 +137,9 @@ describe("DAILY-PRICES-1 schedule captures from 06:07 through 23:59 Pacific/Auck
     expect(daily).toContain('"$code" -ne 35');
     expect(daily).toContain("not a connection failure");
     expect(daily).toContain("[daily-prices] ran=");
+    expect(daily).not.toContain('{"force":true}');
+    expect(daily).toContain("BODY='{}'");
+    expect(read("src/app/api/cron/daily-prices/route.ts")).toContain("stored.creditsToday + report.credits");
     expect(yml).toContain("group: daily-prices");
     expect(yml).toContain("cancel-in-progress: false");
     expect(yml).toContain("/api/cron/daily-prices");
@@ -255,9 +260,9 @@ describe("DAILY-PRICES-1 comparison and gaps", () => {
     expect(report.skipped.map((skip) => skip.source)).toContain("yahoo-finance");
     expect(report.skipped.find((skip) => skip.source === "yahoo-finance")?.reason).toBe(DATA_LICENCE_REVIEW);
     expect(report.inserted).toBe(1);
-    expect((await store.list())[0]).toMatchObject({ source: "twelve-data", close: 36.8, symbol: "FPH.NZ" });
+    expect((await store.list()).find((entry) => entry.symbol === "FPH.NZ")).toMatchObject({ source: "twelve-data", close: 36.8, symbol: "FPH.NZ" });
     expect(await appendDailyClose(store, row({ source: "yahoo-finance", date: "2026-01-13" }), DAILY_PRICE_FEEDS)).toBe("rejected");
-    expect(await store.list()).toHaveLength(1);
+    expect((await store.list()).filter((entry) => !isCreditReceipt(entry.symbol))).toHaveLength(1);
   });
 
   it("a missing Twelve Data key stores nothing and does not call the feed", async () => {
@@ -562,13 +567,54 @@ describe("DAILY-PRICES-1 comparison and gaps", () => {
     const store = memoryDailyPriceStore();
     const budget = { ...DEFAULT_CAPTURE_BUDGET };
     let clock = morning[0].getTime();
-    let creditsToday = 0;
-    for (const slot of morning) {
-      if (slot.getTime() > clock) clock = slot.getTime();
+    const attempts = new Map<string, number>();
+    for (const slot of CAPTURE_SLOTS) {
+      const at = utcForAuckland(2026, 1, 15, slot.hour, slot.minute)!;
+      if (at.getTime() > clock) clock = at.getTime();
       const started = clock;
-      const storedKeys = new Set((await store.list()).map((entry) => idemKey(entry.date, entry.market, entry.symbol)));
+      const now = new Date(clock);
+      const rows = await store.list();
+      const storedKeys = new Set(rows.filter((entry) => !isCreditReceipt(entry.symbol)).map((entry) => idemKey(entry.date, entry.market, entry.symbol)));
+      const fail = slot.hour < 16 || (slot.hour === 16 && slot.minute < 45);
       const report = await captureDailyCloses({
-        now: new Date(clock),
+        now,
+        store,
+        feeds: DAILY_PRICE_FEEDS,
+        names,
+        sessions: 1,
+        storedKeys,
+        creditsAlreadyUsed: creditsChargedToday(rows, now),
+        budget,
+        nowMs: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
+        },
+        readBatch: async (_feed, work, dates) => {
+          for (const name of work) attempts.set(name.symbol, (attempts.get(name.symbol) ?? 0) + 1);
+          if (fail) throw new TwelveCallError("timeout", null);
+          return new Map(work.map((name) => [name.symbol.toUpperCase(), dates.map((date) => ({ date, close: 10, change: null }))]));
+        },
+      });
+      expect(clock - started).toBeLessThanOrEqual(budget.budgetMs);
+      expect(report.credits).toBeLessThanOrEqual(budget.maxCreditsPerRun);
+      expect(creditsChargedToday(await store.list(), now)).toBeLessThanOrEqual(budget.dailyCreditCeiling);
+    }
+    const end = morning[morning.length - 1];
+    const dayRows = await store.list();
+    const charged = creditsChargedToday(dayRows, end);
+    expect(charged).toBeGreaterThan(0);
+    expect(charged).toBeLessThanOrEqual(500);
+    expect(dayRows.some((entry) => isCreditReceipt(entry.symbol))).toBe(true);
+    expect(dayRows.some((entry) => !isCreditReceipt(entry.symbol))).toBe(true);
+    expect([...attempts.values()].some((count) => count >= 2)).toBe(true);
+    let bound = false;
+    for (let extra = 0; extra < 20; extra++) {
+      const rows = await store.list();
+      const creditsToday = creditsChargedToday(rows, end);
+      const storedKeys = new Set(rows.filter((entry) => !isCreditReceipt(entry.symbol)).map((entry) => idemKey(entry.date, entry.market, entry.symbol)));
+      const report = await captureDailyCloses({
+        now: end,
+        force: true,
         store,
         feeds: DAILY_PRICE_FEEDS,
         names,
@@ -576,28 +622,29 @@ describe("DAILY-PRICES-1 comparison and gaps", () => {
         storedKeys,
         creditsAlreadyUsed: creditsToday,
         budget,
-        nowMs: () => clock,
-        sleep: async (ms) => {
-          clock += ms;
+        nowMs: () => end.getTime(),
+        sleep: async () => {},
+        readBatch: async () => {
+          throw new TwelveCallError("http", 401);
         },
-        readFeed: async (_feed, _market, _symbol, dates) => dates.map((date) => ({ date, close: 10, change: null })),
       });
-      expect(clock - started).toBeLessThanOrEqual(budget.budgetMs);
-      expect(report.credits).toBeLessThanOrEqual(budget.maxCreditsPerRun);
-      creditsToday += report.credits;
-      expect(creditsToday).toBeLessThanOrEqual(budget.dailyCreditCeiling);
+      expect(creditsChargedToday(await store.list(), end)).toBeLessThanOrEqual(500);
+      if (creditsToday >= 500) {
+        expect(report.credits).toBe(0);
+        expect(report.deferred).toBeGreaterThan(0);
+        bound = true;
+        break;
+      }
     }
-    // The session date changes at the cash close, so one day's slots make progress and stay under the ceiling.
-    expect(creditsToday).toBeGreaterThan(0);
-    expect(creditsToday).toBeLessThanOrEqual(500);
-    expect((await store.list()).length).toBeGreaterThan(0);
+    expect(bound).toBe(true);
+    expect(creditsChargedToday(await store.list(), end)).toBe(500);
 
     const stable = utcForAuckland(2026, 1, 15, 6, 7)!;
     const book = memoryDailyPriceStore();
-    let spent = 0;
     const called = new Set<string>();
     for (let run = 0; run < 60 && called.size < names.length; run++) {
-      const storedKeys = new Set((await book.list()).map((entry) => idemKey(entry.date, entry.market, entry.symbol)));
+      const rows = await book.list();
+      const storedKeys = new Set(rows.filter((entry) => !isCreditReceipt(entry.symbol)).map((entry) => idemKey(entry.date, entry.market, entry.symbol)));
       const report = await captureDailyCloses({
         now: stable,
         store: book,
@@ -605,9 +652,9 @@ describe("DAILY-PRICES-1 comparison and gaps", () => {
         names,
         sessions: 1,
         storedKeys,
-        creditsAlreadyUsed: spent,
+        creditsAlreadyUsed: creditsChargedToday(rows, stable),
         budget,
-        nowMs: () => 0,
+        nowMs: () => stable.getTime(),
         sleep: async () => {},
         readFeed: async (_feed, _market, symbol, dates) => {
           called.add(symbol);
@@ -615,13 +662,13 @@ describe("DAILY-PRICES-1 comparison and gaps", () => {
         },
       });
       expect(report.credits).toBeLessThanOrEqual(budget.maxCreditsPerRun);
-      spent += report.credits;
-      expect(spent).toBeLessThanOrEqual(budget.dailyCreditCeiling);
+      expect(creditsChargedToday(await book.list(), stable)).toBeLessThanOrEqual(budget.dailyCreditCeiling);
     }
     expect(called.size).toBe(names.length);
-    expect(spent).toBe(names.length);
-    expect(await book.list()).toHaveLength(names.length);
-    const done = new Set((await book.list()).map((entry) => idemKey(entry.date, entry.market, entry.symbol)));
+    const storedBook = await book.list();
+    expect(creditsChargedToday(storedBook, stable)).toBe(names.length);
+    expect(storedBook.filter((entry) => !isCreditReceipt(entry.symbol))).toHaveLength(names.length);
+    const done = new Set(storedBook.filter((entry) => !isCreditReceipt(entry.symbol)).map((entry) => idemKey(entry.date, entry.market, entry.symbol)));
     let after = 0;
     const quiet = await captureDailyCloses({
       now: stable,
@@ -630,7 +677,7 @@ describe("DAILY-PRICES-1 comparison and gaps", () => {
       names,
       sessions: 1,
       storedKeys: done,
-      creditsAlreadyUsed: spent,
+      creditsAlreadyUsed: creditsChargedToday(await book.list(), stable),
       budget,
       readFeed: async () => {
         after += 1;
@@ -659,7 +706,7 @@ describe("DAILY-PRICES-1 comparison and gaps", () => {
     expect(blocked).toBe(0);
     expect(capped.credits).toBe(0);
     expect(capped.deferred).toBe(3);
-  });
+  }, 20_000);
 });
 
 function nzName(symbol: string) {
@@ -723,7 +770,53 @@ describe("DAILY-PRICES-CAPTURE-1 late fires, errors, and the 60s budget", () => 
       },
     });
     expect(report.inserted).toBe(1);
-    expect((await store.list()).map((row) => row.date)).toEqual(["2026-01-15"]);
+    expect((await store.list()).filter((entry) => !isCreditReceipt(entry.symbol)).map((entry) => entry.date)).toEqual(["2026-01-15"]);
+  });
+
+  it("force stays inside 06:07–23:59 and a credit receipt is not a price", async () => {
+    for (const now of [utcForAuckland(2026, 1, 16, 0, 30)!, utcForAuckland(2026, 1, 16, 5, 59)!]) {
+      let calls = 0;
+      const report = await captureDailyCloses({
+        now,
+        force: true,
+        store: memoryDailyPriceStore(),
+        feeds: DAILY_PRICE_FEEDS,
+        names: [nzName("AIR.NZ")],
+        sessions: 1,
+        readBatch: async () => {
+          calls += 1;
+          return new Map();
+        },
+      });
+      expect(report.ran).toBe(false);
+      expect(report.reason).toBe("outside-auckland-window");
+      expect(report.credits).toBe(0);
+      expect(calls).toBe(0);
+    }
+    const inside = utcForAuckland(2026, 1, 15, 18, 30)!;
+    const store = memoryDailyPriceStore();
+    const forced = await captureDailyCloses({
+      now: inside,
+      force: true,
+      store,
+      feeds: DAILY_PRICE_FEEDS,
+      names: [nzName("AIR.NZ")],
+      sessions: 1,
+      nowMs: () => inside.getTime(),
+      readBatch: async () => new Map([["AIR.NZ", [{ date: "2026-01-15", close: 0.62, change: null }]]]),
+    });
+    expect(forced.ran).toBe(true);
+    expect(forced.inserted).toBe(1);
+    expect(creditsChargedToday(await store.list(), inside)).toBe(1);
+    const rows: DailyCloseRow[] = [
+      { date: "2026-01-16", market: "NZX", symbol: "#SPENT", close: 1, change: null, source: "twelve-data", captured_at: inside.toISOString() },
+      { date: "2026-01-15", market: "NZX", symbol: "AIR.NZ", close: 0.62, change: null, source: "twelve-data", captured_at: inside.toISOString() },
+    ];
+    const board = buildSessionBoard({ now: inside, rows, names: [nzName("AIR.NZ")] });
+    expect(board[0]).toMatchObject({ symbol: "AIR.NZ", date: "2026-01-15", close: 0.62 });
+    const state = createHistoryReadState();
+    absorbHistoryPage(state, [...rows].sort((a, b) => (a.date < b.date ? 1 : -1)), rows.length, HISTORY_PAGE_SIZE);
+    expect(state.kept.map((entry) => entry.symbol)).toEqual(["AIR.NZ"]);
   });
 
   it("a null or erroring Twelve Data batch is not marked complete and the credits are counted", async () => {
@@ -829,5 +922,27 @@ describe("DAILY-PRICES-CAPTURE-1 late fires, errors, and the 60s budget", () => 
     expect(report.complete).toBe(false);
     expect(clock).toBeLessThanOrEqual(budget.budgetMs);
     expect(DEFAULT_CAPTURE_BUDGET.budgetMs).toBeLessThanOrEqual(60_000);
+
+    let lateReads = 0;
+    let lateCalls = 0;
+    const held = await captureDailyCloses({
+      now,
+      store: memoryDailyPriceStore(),
+      feeds: DAILY_PRICE_FEEDS,
+      names: [nzName("LATE.NZ")],
+      sessions: 1,
+      budget,
+      nowMs: () => {
+        lateReads += 1;
+        return lateReads === 1 ? 0 : 46_000;
+      },
+      readBatch: async () => {
+        lateCalls += 1;
+        return new Map();
+      },
+    });
+    expect(lateCalls).toBe(0);
+    expect(held.credits).toBe(0);
+    expect(held.deferred).toBe(1);
   });
 });

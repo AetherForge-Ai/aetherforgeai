@@ -23,7 +23,8 @@ export const dynamic = "force-dynamic";
  * The daily ceiling stays 500.
  *
  * CRON_SECRET is read from x-cron-secret or Authorization: Bearer only.
- * A query key is ignored. POST {"force":true} runs outside the morning window.
+ * A query key is ignored. POST {"force":true} is accepted and still stays inside
+ * 06:07–23:59 Auckland. The daily-prices workflow never sends force.
  * Stored closes come from Twelve Data only (MARKET_DATA_API_KEY). A missing key stores nothing.
  * Overlapping workflow runs are queued by the daily-prices concurrency group.
  * Yahoo Finance is not called. No user-account writes.
@@ -85,7 +86,7 @@ async function handle(req: Request) {
       reason: report.reason,
       existing: report.existing,
       skipped: report.skipped,
-      creditsToday: stored.creditsToday,
+      creditsToday: stored.creditsToday + report.credits,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "failed";

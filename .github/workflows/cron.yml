@@ -86,7 +86,8 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${CRON_SECRET}" ]; then echo "CRON_SECRET is not set in repo secrets."; exit 1; fi
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then BODY='{"force":true}'; else BODY='{}'; fi
+          # Watchdog and schedule both stay inside 06:07–23:59. force is not sent.
+          BODY='{}'
           # Retry only a connection failure (exit 6, 7 or 35). A timeout (28) or an HTTP error (22) is not retried.
           attempt=0
           code=1

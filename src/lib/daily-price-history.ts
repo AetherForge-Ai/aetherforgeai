@@ -4,7 +4,7 @@
  */
 
 import { signalRowFromPick, type StoredSignalReport } from "@/lib/chat-signals";
-import { emptyTwelveErrors, isTwelveRateLimitError, isTwelveTimeout, twelveErrorsOnBatch, TwelveCallError, type TwelveErrorCounts } from "@/lib/daily-price-twelve";
+import { emptyTwelveErrors, isTwelveRateLimitError, isTwelveTimeout, twelveErrorsOnBatch, TWELVE_DATA_SOURCE, TwelveCallError, type TwelveErrorCounts } from "@/lib/daily-price-twelve";
 import { resolveExchange } from "@/lib/market-intel";
 import { captureBatchKey, captureBudgetFromEnv, captureWorkOrder, creditWaitMs, waitForCredits, type CaptureBudget } from "@/lib/daily-price-capture";
 import { dailyPriceDirectory, type DirectoryName } from "@/lib/daily-price-directory";
@@ -43,7 +43,28 @@ export interface DailyPriceStore {
 export type AppendResult = "inserted" | "exists" | "rejected";
 
 const MARKETS = new Set<DailyMarket>(["NZX", "ASX", "DOW", "NASDAQ"]);
+let receiptNonce = 0;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** A spent Twelve Data credit with no stored close. Not a price. The board and the history read skip it. */
+export function isCreditReceipt(symbol: string): boolean {
+  return symbol.trim().startsWith("#");
+}
+
+/**
+ * One `#` receipt is one Twelve Data symbol call on this Auckland day.
+ * Close rows are not credits: one call can store many session dates.
+ */
+export function countsAsCreditToday(row: { symbol: string; source: string; captured_at: string }, now: Date): boolean {
+  if (!isCreditReceipt(row.symbol) || row.source !== TWELVE_DATA_SOURCE) return false;
+  const ms = Date.parse(row.captured_at);
+  if (!Number.isFinite(ms)) return false;
+  return aucklandWall(new Date(ms)).iso === aucklandWall(now).iso;
+}
+
+export function creditsChargedToday(rows: readonly { symbol: string; source: string; captured_at: string }[], now: Date): number {
+  return rows.reduce((total, row) => total + (countsAsCreditToday(row, now) ? 1 : 0), 0);
+}
 
 export function idemKey(date: string, market: string, symbol: string): string {
   return `${date}|${market}|${symbol.toUpperCase()}`;
@@ -195,10 +216,15 @@ function addTwelveErrors(into: TwelveErrorCounts, extra: TwelveErrorCounts) {
   if (into.status == null && extra.status != null) into.status = extra.status;
 }
 
-/** Leave time for the in-flight Twelve Data call so the handler returns inside budgetMs. */
+/**
+ * Don't start a Twelve Data call unless a full upstream timeout (8s) plus slack
+ * still ends inside budgetMs. The reserve is 15s, so a 60s budget stops at 45s.
+ */
+export const CAPTURE_CALL_RESERVE_MS = 15_000;
+
 function captureBudgetSpent(started: number, at: number, budgetMs: number): boolean {
-  const reserve = Math.min(10_000, Math.floor(budgetMs / 2));
-  return at - started > budgetMs - reserve;
+  const reserve = Math.min(CAPTURE_CALL_RESERVE_MS, Math.floor(budgetMs / 2));
+  return at + reserve >= started + budgetMs;
 }
 
 export const HISTORY_PAGE_SIZE = 1000;
@@ -226,7 +252,7 @@ export function absorbHistoryPage(
   pageSize: number
 ): { continue: boolean } {
   for (const row of rows) {
-    if (!DISPLAY_MARKETS.includes(row.market)) continue;
+    if (!DISPLAY_MARKETS.includes(row.market) || isCreditReceipt(row.symbol)) continue;
     const known = state.newest.get(row.market);
     if (!known) {
       state.newest.set(row.market, row.date);
@@ -250,7 +276,7 @@ export async function captureDailyCloses(args: {
   names?: readonly DirectoryName[];
   sessions?: number;
   storedKeys?: ReadonlySet<string>;
-  /** Distinct symbols already stored today. One stored symbol is one Twelve Data credit. */
+  /** Credits already spent today, from creditsChargedToday. Failures count. */
   creditsAlreadyUsed?: number;
   /** Credit times from symbols stored in the last minute, so the next run keeps the 8/minute pace. */
   priorStamps?: readonly number[];
@@ -277,7 +303,8 @@ export async function captureDailyCloses(args: {
     credits: 0,
     twelveErrors: emptyTwelveErrors(),
   };
-  if (!args.force && !isAucklandCaptureWindow(args.now)) return outside;
+  // force does not widen the window. 00:30 and 05:59 Auckland store nothing.
+  if (!isAucklandCaptureWindow(args.now)) return outside;
   const budget = args.budget ?? captureBudgetFromEnv(args.env);
   const nowMs = args.nowMs ?? (() => Date.now());
   const sleep = args.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -308,6 +335,26 @@ export async function captureDailyCloses(args: {
     });
     const queue = [...pending];
     let stop = false;
+    let receiptSeq = 0;
+    const noteReceipt = async (name: DirectoryName, sessionDate: string) => {
+      if (feed.id !== TWELVE_DATA_SOURCE) return;
+      receiptSeq += 1;
+      receiptNonce += 1;
+      const symbol = `#${receiptNonce.toString(36)}${receiptSeq.toString(36)}`;
+      await appendDailyClose(
+        args.store,
+        {
+          date: sessionDate || aucklandWall(args.now).iso,
+          market: name.market,
+          symbol,
+          close: 1,
+          change: null,
+          source: feed.id,
+          captured_at: new Date(nowMs()).toISOString(),
+        },
+        args.feeds
+      );
+    };
     while (queue.length) {
       if (captureBudgetSpent(started, nowMs(), budget.budgetMs)) {
         deferred += queue.length;
@@ -364,6 +411,8 @@ export async function captureDailyCloses(args: {
         }
       } catch (err) {
         if (isTwelveRateLimitError(err)) {
+          const sessionDate = dates[0] ?? aucklandWall(args.now).iso;
+          for (const name of work) await noteReceipt(name, sessionDate);
           deferred += work.length + queue.length;
           rateLimited = true;
           stop = true;
@@ -381,30 +430,34 @@ export async function captureDailyCloses(args: {
       if (attached) addTwelveErrors(twelveErrors, attached);
       for (const name of work) {
         const bars = barsBySymbol.get(name.symbol.toUpperCase()) ?? null;
+        const sessionDate = dates[0] ?? aucklandWall(args.now).iso;
+        // A returned payload spent the credit even when a close was stored. A plain null did not call Twelve Data.
+        const called = thrown || !!attached || bars != null;
         if (bars == null) {
           gaps += dates.length;
-          if (!thrown && !attached) twelveErrors.missing += 1;
+          if (!called) twelveErrors.missing += 1;
           skipped.push({ source: feed.id, reason: "missing-feed" });
-          continue;
-        }
-        const prints = printsFromBars({ market: name.market, symbol: name.symbol, source: feed.id, bars, dates });
-        const found = new Set(prints.map((print) => print.date));
-        gaps += dates.filter((date) => !found.has(date) && !stored.has(idemKey(date, name.market, name.symbol))).length;
-        for (const print of prints) {
-          if (stored.has(idemKey(print.date, print.market, print.symbol))) {
-            existing += 1;
-            continue;
+        } else {
+          const prints = printsFromBars({ market: name.market, symbol: name.symbol, source: feed.id, bars, dates });
+          const found = new Set(prints.map((print) => print.date));
+          gaps += dates.filter((date) => !found.has(date) && !stored.has(idemKey(date, name.market, name.symbol))).length;
+          for (const print of prints) {
+            if (stored.has(idemKey(print.date, print.market, print.symbol))) {
+              existing += 1;
+              continue;
+            }
+            const result = await appendDailyClose(
+              args.store,
+              { ...print, captured_at: new Date(nowMs()).toISOString() },
+              args.feeds
+            );
+            if (result === "inserted") {
+              inserted += 1;
+              stored.add(idemKey(print.date, print.market, print.symbol));
+            } else if (result === "exists") existing += 1;
           }
-          const result = await appendDailyClose(
-            args.store,
-            { ...print, captured_at: new Date(nowMs()).toISOString() },
-            args.feeds
-          );
-          if (result === "inserted") {
-            inserted += 1;
-            stored.add(idemKey(print.date, print.market, print.symbol));
-          } else if (result === "exists") existing += 1;
         }
+        if (called) await noteReceipt(name, sessionDate);
       }
     }
     if (stop) break;
@@ -436,6 +489,7 @@ export function buildSessionBoard(input: {
   const byKey = new Map<string, DailyCloseRow[]>();
   const latestByMarket = new Map<string, string>();
   for (const row of input.rows) {
+    if (isCreditReceipt(row.symbol)) continue;
     const key = `${row.market}|${row.symbol.toUpperCase()}`;
     const list = byKey.get(key);
     if (list) list.push(row);
