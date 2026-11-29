@@ -21,7 +21,7 @@ vi.mock("next/headers", () => ({
 import { CryptoAssetPage } from "@/components/dashboard/CryptoAssetPage";
 import { CoinDetailView } from "@/components/dashboard/crypto/CoinDetailView";
 import { MarketsPageContent } from "@/components/dashboard/MarketsPageContent";
-import { MarketsIndexPending } from "@/app/markets/page";
+import { MarketsIndexPending } from "@/components/dashboard/MarketsIndexPending";
 
 function h1s(html: string): string[] {
   return html.match(/<h1[\s>]/g) ?? [];
