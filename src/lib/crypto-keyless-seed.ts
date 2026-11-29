@@ -776,7 +776,7 @@ async function fetchDexPage(
   url: string,
   headers: Record<string, string>,
   parse: (body: unknown) => DexTokenRow[]
-): Promise<{ rows: DexTokenRow[]; failure: string | null }> {
+): Promise<{ rows: DexTokenRow[]; failure: string | null; cached?: boolean }> {
   return dexSingleFlight(url, () => fetchDexPageOnce(url, headers, parse));
 }
 
@@ -784,10 +784,10 @@ async function fetchDexPageOnce(
   url: string,
   headers: Record<string, string>,
   parse: (body: unknown) => DexTokenRow[]
-): Promise<{ rows: DexTokenRow[]; failure: string | null }> {
+): Promise<{ rows: DexTokenRow[]; failure: string | null; cached?: boolean }> {
   if (dexNegativeBlocked(url)) {
     const cached = gtCachedPage(url);
-    return { rows: cached ?? [], failure: cached ? null : "backing off" };
+    return { rows: cached ?? [], failure: cached ? null : "backing off", cached: true };
   }
   const seen = dexEpoch();
   let failure: string | null = null;
@@ -884,7 +884,7 @@ export function gtCachedPage(url: string, now = Date.now()): DexTokenRow[] | nul
   return hit.rows;
 }
 
-async function fetchGeckoTerminalRows(): Promise<DexTokenRow[]> {
+async function fetchGeckoTerminalRows(): Promise<{ rows: DexTokenRow[]; live: boolean }> {
   const urls = [
     `${GT_BASE}/networks/trending_pools?include=base_token,quote_token,dex,network&page=1`,
     ...GT_NETWORKS.map(
@@ -893,6 +893,7 @@ async function fetchGeckoTerminalRows(): Promise<DexTokenRow[]> {
     ),
   ];
   const pages: { rows: DexTokenRow[]; failure: string | null }[] = new Array(urls.length);
+  let live = false;
   let next = 0;
   const worker = async () => {
     while (next < urls.length) {
@@ -907,9 +908,14 @@ async function fetchGeckoTerminalRows(): Promise<DexTokenRow[]> {
       const page = await fetchDexPage(url, { accept: GT_ACCEPT, "user-agent": MARKET_USER_AGENT }, (body) =>
         parseMegafilterPage(body, network).filter((row) => dexRowClearsFloor(row) && pegOk(row.symbol, row.price || 0))
       );
-      if (page.rows.length) {
+      if (page.rows.length && !page.cached) {
         gtPageCache.set(url, { rows: page.rows, at: Date.now() });
-        pages[i] = page;
+        pages[i] = { rows: page.rows, failure: null };
+        live = true;
+        continue;
+      }
+      if (page.rows.length && page.cached) {
+        pages[i] = { rows: page.rows, failure: null };
         continue;
       }
       if (page.failure === "HTTP 429" || page.failure === "HTTP 1015") {
@@ -922,10 +928,10 @@ async function fetchGeckoTerminalRows(): Promise<DexTokenRow[]> {
   await Promise.all(Array.from({ length: GT_CONCURRENCY }, () => worker()));
   const rows = pages.flatMap((page) => page.rows);
   noteDexSource("geckoterminal", rows, pages.map((page) => page.failure));
-  return rows;
+  return { rows, live };
 }
 
-async function fetchDexPaprikaRows(): Promise<DexTokenRow[]> {
+async function fetchDexPaprikaRows(): Promise<{ rows: DexTokenRow[]; live: boolean }> {
   const pages = await Promise.all(
     DEX_NETWORKS.map((network) =>
       fetchDexPage(
@@ -937,7 +943,8 @@ async function fetchDexPaprikaRows(): Promise<DexTokenRow[]> {
   );
   const rows = pages.flatMap((page) => page.rows);
   noteDexSource("dexpaprika", rows, pages.map((page) => page.failure));
-  return rows;
+  const live = pages.some((page) => page.rows.length > 0 && !page.cached);
+  return { rows, live };
 }
 
 /** b64 TT P2: one line per DEX source for /status and the cron log, e.g. "GeckoTerminal: HTTP 429 on 5 of 5 pages". */
@@ -952,15 +959,19 @@ export function dexSourceSummary(report = lastCryptoSeedReport()): string {
 export async function loadKeylessDexMarkets(opts?: { budgetMs?: number }): Promise<{ rows: DexTokenRow[]; sources: string[] }> {
   const budgetMs = opts?.budgetMs ?? KEYLESS_SEED_BUDGET_MS;
   const found: { source: string; rows: DexTokenRow[] }[] = [];
+  let live = false;
+  const none = { rows: [] as DexTokenRow[], live: false };
   seedAttempts.delete("geckoterminal");
   seedAttempts.delete("dexpaprika");
   await Promise.race([
     Promise.all([
-      settle("geckoterminal", fetchGeckoTerminalRows(), [] as DexTokenRow[]).then((rows) => {
-        if (rows.length) found.push({ source: "geckoterminal", rows });
+      settle("geckoterminal", fetchGeckoTerminalRows(), none).then((result) => {
+        if (result.rows.length) found.push({ source: "geckoterminal", rows: result.rows });
+        if (result.live) live = true;
       }),
-      settle("dexpaprika", fetchDexPaprikaRows(), [] as DexTokenRow[]).then((rows) => {
-        if (rows.length) found.push({ source: "dexpaprika", rows });
+      settle("dexpaprika", fetchDexPaprikaRows(), none).then((result) => {
+        if (result.rows.length) found.push({ source: "dexpaprika", rows: result.rows });
+        if (result.live) live = true;
       }),
     ]),
     sleep(budgetMs),
@@ -970,8 +981,8 @@ export async function loadKeylessDexMarkets(opts?: { budgetMs?: number }): Promi
   }
   const rows = mergeDexSeedRows(found.map((item) => item.rows));
   const sources = found.filter((item) => item.rows.length).map((item) => item.source);
-  // A real list clears the degrade flag. An empty pull keeps it so the route can serve the snapshot.
-  if (rows.length) clearDexListDegraded();
+  // Cached pages can refill a list after every live fetch failed. That list stays stale.
+  if (live) clearDexListDegraded();
   return { rows, sources };
 }
 

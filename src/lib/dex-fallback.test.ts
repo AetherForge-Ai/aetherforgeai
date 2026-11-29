@@ -63,6 +63,31 @@ function row(symbol: string, price = 2): DexTokenRow {
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 
+function poolPayload(symbol: string, price: string) {
+  return {
+    data: [
+      {
+        id: "eth_pool",
+        attributes: {
+          base_token_price_usd: price,
+          volume_usd: { h24: "1000" },
+          reserve_in_usd: "80000",
+          name: `${symbol} / WETH`,
+        },
+        relationships: {
+          base_token: { data: { id: "eth_0xabc" } },
+          dex: { data: { id: "uniswap_v2" } },
+          network: { data: { id: "eth" } },
+        },
+      },
+    ],
+    included: [
+      { id: "eth_0xabc", type: "token", attributes: { symbol, name: symbol, coingecko_coin_id: symbol.toLowerCase() } },
+      { id: "uniswap_v2", type: "dex", attributes: { name: "Uniswap" } },
+    ],
+  };
+}
+
 const paprikaPool = {
   results: [
     {
@@ -211,6 +236,57 @@ describe("DEX upstream fallback", () => {
     expect(body.notice).not.toBe(LIVE_DEX_UNAVAILABLE);
     expect(body.error).toBeUndefined();
     expect(JSON.stringify(body)).not.toContain("nope");
+  });
+
+  it("stays stale when a 429 is filled only from the GeckoTerminal page cache", async () => {
+    const savedAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    await persistDexSnapshot([row("PEPE", 2)], savedAt, ["geckoterminal"]);
+    clearSnapshotMemory();
+    let mode: "warm" | "limited" = "warm";
+    installSeedFetch(async (url) => {
+      if (mode === "limited") return new Response("rate limited", { status: 429, headers: { "retry-after": "30" } });
+      const href = String(url);
+      if (href.includes("geckoterminal.com")) return json(poolPayload("PEPE", "2"));
+      return json({ results: [] });
+    });
+    await loadKeylessDexMarkets({ budgetMs: 2_000 });
+    mode = "limited";
+    const filled = await loadKeylessDexMarkets({ budgetMs: 2_000 });
+    expect(filled.rows.length).toBeGreaterThan(0);
+    resetSnapshotUpgradeBackoff();
+    const res = await GET();
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("public, s-maxage=30, stale-while-revalidate=60");
+    const body = await res.json();
+    expect(body.stale).toBe(true);
+    expect(body.ok).toBe(true);
+    expect(body.data.map((item: { symbol: string }) => item.symbol)).toContain("PEPE");
+    expect(JSON.stringify(body)).not.toMatch(/rate limited/);
+  });
+
+  it("a 400 on a list page does not retry, negative-caches the url, and stays stale", async () => {
+    const savedAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    await persistDexSnapshot([row("PEPE", 2)], savedAt, ["geckoterminal"]);
+    clearSnapshotMemory();
+    const hits = new Map<string, number>();
+    installSeedFetch(async (url) => {
+      const href = String(url);
+      hits.set(href, (hits.get(href) ?? 0) + 1);
+      return new Response("bad request raw", { status: 400 });
+    });
+    const res = await GET();
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.stale).toBe(true);
+    expect(body.data.map((item: { symbol: string }) => item.symbol)).toContain("PEPE");
+    expect(JSON.stringify(body)).not.toContain("bad request raw");
+    expect(hits.size).toBeGreaterThan(0);
+    for (const [href, count] of hits) {
+      expect(count).toBe(1);
+      expect(dexNegativeBlocked(href)).toBe(true);
+    }
+    await loadKeylessDexMarkets({ budgetMs: 1_000 });
+    for (const count of hits.values()) expect(count).toBe(1);
   });
 });
 
