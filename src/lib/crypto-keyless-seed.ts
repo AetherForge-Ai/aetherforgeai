@@ -120,16 +120,6 @@ export function resetSeedFetch() {
   resetLastGoodList();
 }
 
-/** One GET against a public DEX host. Tests install the same fetch as the list seed. */
-export async function dexPublicGet(url: string, headers: Record<string, string> = {}): Promise<Response> {
-  const impl = seedFetchOverride ?? fetch;
-  return impl(url, {
-    headers: seedHeaders(headers),
-    cache: "no-store",
-    signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
-  });
-}
-
 /** Shown when CoinGecko refuses this runtime. The key is never included. */
 export const COINGECKO_DATACENTRE_HINT = "refused this datacentre IP; Lukas can set COINGECKO_API_KEY";
 
