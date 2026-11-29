@@ -57,6 +57,7 @@ import {
 } from "@/lib/crypto-dex";
 import { GECKOTERMINAL_ACCEPT, dexContractIndex } from "@/lib/crypto-coingecko";
 import { fillDexDetailIds } from "@/lib/crypto-dex";
+import { DEX_EMPTY_STATE, dexListDegraded, dexStaleNotice } from "@/lib/dex-fallback";
 import { fetchYahooMajorMarkets } from "@/lib/crypto-yahoo";
 import { snapshotTapeChange } from "@/lib/ticker-feed";
 import {
@@ -646,6 +647,12 @@ export function dexDelayedNotice(at: string, sources: string[] = []): string {
   return withFeedSource(base, sources) ?? base;
 }
 
+function labelDexFallback(board: SharedDexBoard): SharedDexBoard {
+  if (!dexListDegraded()) return board;
+  if (board.rows.length) return { ...board, delayed: true, notice: dexStaleNotice(board.at) };
+  return { ...board, notice: board.notice || DEX_EMPTY_STATE };
+}
+
 function presentDex(rows: DexTokenRow[], at: string | null, sources: string[]): SharedDexBoard {
   const unique = dedupeDexByNetworkAddress(rows)
     .map((row) => {
@@ -808,14 +815,14 @@ export async function readSharedDexBoard(opts?: { seed?: boolean; revalidate?: b
       );
       const again = await readDexSnapshot();
       const next = (again?.rows ?? []).filter((row) => row.price != null && row.price > 0);
-      return presentDex(next.length ? next : visible, again?.at ?? saved?.at ?? null, again?.sources ?? saved?.sources ?? []);
+      return labelDexFallback(presentDex(next.length ? next : visible, again?.at ?? saved?.at ?? null, again?.sources ?? saved?.sources ?? []));
     }
-    return presentDex(visible, saved?.at ?? null, saved?.sources ?? []);
+    return labelDexFallback(presentDex(visible, saved?.at ?? null, saved?.sources ?? []));
   }
-  if (opts?.seed === false) return presentDex([], saved?.at ?? null, saved?.sources ?? []);
+  if (opts?.seed === false) return labelDexFallback(presentDex([], saved?.at ?? null, saved?.sources ?? []));
   await scheduleDetached(() => refreshDexSeed().catch(() => undefined), DEX_REFRESH_BOUND_MS);
   const again = await readDexSnapshot();
-  return presentDex(again?.rows ?? [], again?.at ?? null, again?.sources ?? []);
+  return labelDexFallback(presentDex(again?.rows ?? [], again?.at ?? null, again?.sources ?? []));
 }
 
 export interface SnapshotPrice {
