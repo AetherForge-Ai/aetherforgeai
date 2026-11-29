@@ -30,6 +30,7 @@ export function CryptoAssetPage({
   quotedLine = null,
   initialDetail = null,
   suppressDepth = false,
+  pageHeading = false,
 }: {
   coinId: string | null;
   allowBuy?: boolean;
@@ -45,6 +46,8 @@ export function CryptoAssetPage({
   initialDetail?: CoinDetail | null;
   /** Coin page already prints market cap, volume, supply and 1h/30d. */
   suppressDepth?: boolean;
+  /** DEX unavailable page: this block is the document h1. The coin page prints its own. */
+  pageHeading?: boolean;
 }) {
   const label = unavailable ? unavailableTokenLabel(symbol, name) : null;
   const dexMarket = unavailable ? "DEX" : market;
@@ -79,8 +82,18 @@ export function CryptoAssetPage({
           <Bitcoin className="size-6" />
         </span>
         <div>
-          <p className="text-sm font-semibold text-muted-foreground">Crypto markets</p>
-          {label ? <p className="font-display text-lg font-semibold">{label}</p> : null}
+          {pageHeading && !label ? (
+            <h1 className="text-sm font-semibold text-muted-foreground">Crypto markets</h1>
+          ) : (
+            <p className="text-sm font-semibold text-muted-foreground">Crypto markets</p>
+          )}
+          {label ? (
+            pageHeading ? (
+              <h1 className="font-display text-lg font-semibold">{label}</h1>
+            ) : (
+              <p className="font-display text-lg font-semibold">{label}</p>
+            )
+          ) : null}
         </div>
       </div>
 

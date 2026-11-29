@@ -67,10 +67,11 @@ function MarketsTimeout() {
   );
 }
 
-function MarketsIndexPending() {
+export function MarketsIndexPending() {
   return (
     <div className="mx-auto max-w-3xl p-6" aria-busy="true">
-      <h1 className="text-xl font-semibold">Markets</h1>
+      {/* H1-DUP-1: this fallback stays in the streamed HTML beside the resolved board, which owns the h1. */}
+      <h2 className="text-xl font-semibold">Markets</h2>
     </div>
   );
 }
