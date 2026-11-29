@@ -818,6 +818,74 @@ describe("DAILY-PRICES-GAP session close after 17:00", () => {
     expect(comparisonCsv(graded)).not.toContain("0.59");
   });
 
+  it("a 14:00 quote on the session day is not that day's close at 18:00", () => {
+    const live = quote("2026-11-27T01:00:00.000Z", 0.6, 1.5);
+    const empty = airAt("2026-11-27T05:00:00.000Z", [live]);
+    expect(empty.close).toBeNull();
+    expect(sessionTableText(empty)).toEqual({ close: "gap", change: "gap", source: "gap" });
+    const prior = airAt("2026-11-27T05:00:00.000Z", [live], [thursday]);
+    expect(prior).toMatchObject({ date: "2026-11-26", close: 0.57, change: 0.01, source: "fixture", fromTape: false });
+    expect(sessionTableText(prior).change).not.toContain("%");
+  });
+
+  it("a 17:05 quote is that day's tape close at 18:00", () => {
+    const row = airAt("2026-11-27T05:00:00.000Z", [quote("2026-11-27T04:05:00.000Z", 0.59, -1.2)]);
+    expect(row).toMatchObject({
+      date: "2026-11-27",
+      sessionDate: "2026-11-27",
+      close: 0.59,
+      change: -1.2,
+      source: PUBLIC_EQUITY_SOURCE,
+      fromTape: true,
+      closeNote: null,
+    });
+    expect(sessionTableText(row).change).toContain("%");
+  });
+
+  it("a 14:00 quote from the previous session is not a prior close", () => {
+    const row = airAt("2026-11-27T21:00:00.000Z", [quote("2026-11-26T01:00:00.000Z", 0.58, 0.3)]);
+    expect(row.sessionDate).toBe("2026-11-27");
+    expect(row.close).toBeNull();
+    expect(sessionTableText(row)).toEqual({ close: "gap", change: "gap", source: "gap" });
+  });
+
+  it("applies the same official-close clock to an ASX symbol", () => {
+    const bhp = { market: "ASX" as const, symbol: "BHP.AX", name: "BHP Group", role: "constituent" as const };
+    const thursdayAsx: DailyCloseRow = {
+      date: "2026-11-26",
+      market: "ASX",
+      symbol: "BHP.AX",
+      close: 41,
+      change: 0.2,
+      source: "fixture",
+      captured_at: "2026-11-27T19:07:00.000Z",
+    };
+    const at = (now: string, quotedAt: string, price: number, rows: DailyCloseRow[] = []) =>
+      buildSessionBoard({
+        now: new Date(now),
+        rows,
+        names: [bhp],
+        ticker: [{ symbol: "BHP.AX", price, change: 0.4, source: PUBLIC_EQUITY_SOURCE, quotedAt }],
+      })[0];
+    const early = at("2026-11-27T07:00:00.000Z", "2026-11-27T03:00:00.000Z", 42);
+    expect(early.close).toBeNull();
+    expect(sessionTableText(early).close).toBe("gap");
+    const kept = at("2026-11-27T07:00:00.000Z", "2026-11-27T03:00:00.000Z", 42, [thursdayAsx]);
+    expect(kept).toMatchObject({ date: "2026-11-26", close: 41, source: "fixture", fromTape: false });
+    const closed = at("2026-11-27T07:00:00.000Z", "2026-11-27T05:05:00.000Z", 42.5);
+    expect(closed).toMatchObject({
+      date: "2026-11-27",
+      sessionDate: "2026-11-27",
+      close: 42.5,
+      source: PUBLIC_EQUITY_SOURCE,
+      fromTape: true,
+    });
+    expect(sessionTableText(closed).change).toContain("%");
+    const stale = at("2026-11-27T23:00:00.000Z", "2026-11-26T03:00:00.000Z", 40);
+    expect(stale.sessionDate).toBe("2026-11-27");
+    expect(stale.close).toBeNull();
+  });
+
   it("reads the same equity cache /api/ticker writes and does not fetch upstream", () => {
     const page = read("src/app/markets/daily-prices/page.tsx");
     const ticker = read("src/lib/public-ticker.ts");

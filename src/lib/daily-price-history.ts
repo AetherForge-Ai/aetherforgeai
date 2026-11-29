@@ -13,6 +13,7 @@ import { dailyPriceDirectory, type DirectoryName } from "@/lib/daily-price-direc
 import {
   completedSessionDates,
   exchangeCalendarDate,
+  isAtOfficialClose,
   isAucklandCaptureWindow,
   lastCompletedSessionDate,
   aucklandWall,
@@ -490,11 +491,13 @@ function lookupTapeQuote(
 
 /**
  * One row per directory name.
- * A stored bar for the completed session wins. Otherwise a tape quote dated on
- * that session is the close. A quote dated later (a live print before the
- * close) or with no quote time is not a close. A symbol with neither shows its
- * previous close, labelled with that date. TAPE-STALE-CLOSE drops that older
- * print on the header tape. This board keeps it.
+ * A stored bar for the completed session wins. Otherwise a tape quote is the
+ * close only when its quote time is at or after that market's official close
+ * on its own exchange date, and that date is the completed session or an
+ * earlier one. An earlier print the same day, a later print, and a quote with
+ * no time are not a close. A symbol with neither shows its previous stored
+ * close, labelled with that date. TAPE-STALE-CLOSE drops that older print on
+ * the header tape. This board keeps it.
  */
 export function buildSessionBoard(input: {
   now: Date;
@@ -524,8 +527,9 @@ export function buildSessionBoard(input: {
     const quote = lookupTapeQuote(ticker, bareOk, name.market, name.symbol);
     const quotedAt = quote?.quotedAt ? new Date(quote.quotedAt) : null;
     const quoteDate = quotedAt && !Number.isNaN(quotedAt.getTime()) ? exchangeCalendarDate(name.market, quotedAt) : null;
+    const quoteClosed = quotedAt != null && !Number.isNaN(quotedAt.getTime()) && isAtOfficialClose(name.market, quotedAt);
     const fromQuote =
-      quote && quoteDate
+      quote && quoteDate && quoteClosed
         ? {
             date: quoteDate,
             close: quote.price,
@@ -546,8 +550,8 @@ export function buildSessionBoard(input: {
       captured_at: row.captured_at,
       fromTape: false,
     });
-    // A tape print is a close only when its exchange date is the completed session
-    // or an earlier one. A later print is still intraday. No quote time is not a close.
+    // A tape print is a close only after that market's official close on its own
+    // exchange date, and only when that date is the completed session or an earlier one.
     const tapeOnSession = fromQuote && quoteDate === sessionDate ? fromQuote : null;
     const tapePrior = fromQuote && quoteDate && quoteDate < sessionDate ? fromQuote : null;
     let chosen: {
