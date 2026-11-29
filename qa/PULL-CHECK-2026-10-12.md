@@ -754,3 +754,4 @@ Must-fix batch 7 (TT b6 retest: CR-2 CR-5 H-5 H-13 M-3 M-6): marker `pull-check:
 - pull-check:v3-b103-2026-11-15 — AI-CHAT-SIGNALS-2 (PR692), H-10-UNDO-SERVER-BATCH (PR697), DAILY-PRICES-1 (PR694).
 - pull-check:v3-b104-2026-11-27 — COIN-MAP-1 (PR687), TAPE-STALE-CLOSE (PR700), TRUST-EXPLAINER-1 (PR702), NZ-CALC-1 (PR703), NZ-TAX-PREVIEW-1 (PR704, ships dark, flags OFF).
 - pull-check:v3-b105-2026-11-29 — SEC-NAME-1 (#701, display-name.ts). Only change since b104.
+- pull-check:v3-b106-2026-11-29 — H1-DUP-1 (#708, MarketsIndexPending.tsx), add-holding NZD amount (#710, holding-amount.ts), DEX-FALLBACK-1 (#711, dex-fallback.ts).
