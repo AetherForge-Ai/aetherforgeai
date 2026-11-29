@@ -84,7 +84,7 @@ export default async function DailyPricesPage() {
           </p>
         ) : null}
         <p className="mt-4 max-w-3xl text-sm text-muted-foreground">
-          Stored closes are Twelve Data daily bars. A gap is a session Twelve Data did not return. Yahoo Finance is not stored.
+          Stored closes are Twelve Data daily bars. A gap is a session Twelve Data did not return. Yahoo Finance is not used here.
         </p>
         <p className="mt-4 text-sm">
           <a href="/markets/daily-prices/export" className="font-semibold text-primary underline-offset-2 hover:underline">

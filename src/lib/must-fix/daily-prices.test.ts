@@ -861,7 +861,8 @@ describe("DAILY-PRICES-GAP session close after 17:00", () => {
     });
     expect(sessionTableText(twelve).change).toContain("%");
     const page = read("src/app/markets/daily-prices/page.tsx");
-    expect(page).toContain("Yahoo Finance is not stored");
+    expect(page).toContain("Yahoo Finance is not used here.");
+    expect(page).not.toContain("Yahoo Finance is not stored");
     expect(page).toContain("A gap is a session Twelve Data did not return.");
     expect(page).not.toContain("the table shows the quote the market tape already has");
   });
