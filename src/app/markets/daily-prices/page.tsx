@@ -4,7 +4,6 @@ import { AppShell } from "@/components/AppShell";
 import { getCurrentUser, type AppUser } from "@/lib/session";
 import { publicPageMetadata } from "@/lib/reviewed-book";
 import { marketLabel } from "@/lib/daily-price-directory";
-import { PUBLIC_EQUITY_SOURCE } from "@/lib/data-sources";
 import {
   HISTORY_UNAVAILABLE,
   boardToComparison,
@@ -24,7 +23,7 @@ export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = publicPageMetadata("/markets/daily-prices", {
   title: "Daily prices · AetherForge AI",
-  description: "Session closes for the NZX 50, ASX 200, Dow Jones and Nasdaq, lined up with report signals. A dated price is the previous close. A gap is a session the tape does not have.",
+  description: "Stored session closes for the NZX 50, ASX 200, Dow Jones and Nasdaq, lined up with report signals. A gap is a session that was not stored.",
 });
 
 const SESSION_PENDING = "session-pending" as const;
@@ -61,7 +60,7 @@ export default async function DailyPricesPage() {
   const board = buildSessionBoard({
     now,
     rows: history.ok ? history.rows : [],
-    ticker: sessionTickerFromEquityQuotes(tape, PUBLIC_EQUITY_SOURCE),
+    ticker: sessionTickerFromEquityQuotes(tape),
   });
   const comparison = boardToComparison(board, predictions);
   const account = shellUser(user);
@@ -76,9 +75,8 @@ export default async function DailyPricesPage() {
         </p>
         <h1 className="mt-3 font-display text-2xl font-bold">Daily prices</h1>
         <p className="mt-2 max-w-3xl text-sm text-muted-foreground">
-          Latest session close and change for the NZX 50, ASX 200, Dow Jones and Nasdaq, and the constituent lists
-          already used on AetherForge. After the close, a price the market tape already has is shown here. A date after
-          the price is the previous close. A change with % is the tape's percent move. A change without % is the stored price difference. A gap means that close was not stored and the tape has no close for that session.
+          Latest stored session close and change for the NZX 50, ASX 200, Dow Jones and Nasdaq, and the constituent
+          lists already used on AetherForge. A date after the price is the previous close. A gap means that close was not stored.
         </p>
         {!history.ok ? (
           <p className="mt-4 rounded-2xl border border-border/70 bg-card/50 px-4 py-3 text-sm" role="status">
@@ -86,7 +84,7 @@ export default async function DailyPricesPage() {
           </p>
         ) : null}
         <p className="mt-4 max-w-3xl text-sm text-muted-foreground">
-          Stored closes are Twelve Data daily bars. When that bar is not in yet, the table shows the quote the market tape already has, with that tape's source. Yahoo Finance is not stored.
+          Stored closes are Twelve Data daily bars. A gap is a session Twelve Data did not return. Yahoo Finance is not stored.
         </p>
         <p className="mt-4 text-sm">
           <a href="/markets/daily-prices/export" className="font-semibold text-primary underline-offset-2 hover:underline">
@@ -127,7 +125,9 @@ function MarketTable({ market, rows }: { market: Exchange; rows: SessionBoardRow
               <th scope="col" className="px-3 py-2 font-medium">Symbol</th>
               <th scope="col" className="px-3 py-2 font-medium">Name</th>
               <th scope="col" className="px-3 py-2 font-medium">Close</th>
-              <th scope="col" className="px-3 py-2 font-medium">Change</th>
+              <th scope="col" className="px-3 py-2 font-medium">
+                <abbr title="Percent from the tape, or the stored price difference">Change (% or price difference)</abbr>
+              </th>
               <th scope="col" className="px-3 py-2 font-medium">Source</th>
             </tr>
           </thead>

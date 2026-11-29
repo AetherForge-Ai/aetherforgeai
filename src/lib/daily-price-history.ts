@@ -5,8 +5,7 @@
 
 import { signalRowFromPick, type StoredSignalReport } from "@/lib/chat-signals";
 import { formatDisplayDate } from "@/lib/currency";
-import { PUBLIC_EQUITY_SOURCE } from "@/lib/data-sources";
-import { isTwelveRateLimitError } from "@/lib/daily-price-twelve";
+import { isTwelveRateLimitError, TWELVE_DATA_SOURCE } from "@/lib/daily-price-twelve";
 import { resolveExchange } from "@/lib/market-intel";
 import { captureBatchKey, captureBudgetFromEnv, captureWorkOrder, creditWaitMs, waitForCredits, type CaptureBudget } from "@/lib/daily-price-capture";
 import { dailyPriceDirectory, type DirectoryName } from "@/lib/daily-price-directory";
@@ -392,19 +391,26 @@ export interface SessionTickerQuote {
   quotedAt: string | null;
 }
 
+/** Twelve Data is the only tape source this page may show. Yahoo and a blank source are not. */
+function tapeQuoteAllowed(source: string): boolean {
+  const id = source.trim().toLowerCase();
+  return id === TWELVE_DATA_SOURCE && historyStoreAllowed(TWELVE_DATA_SOURCE);
+}
+
 /** The shape `tickerEquityQuotes` returns. `changePct` is a percent, not a price difference. */
 export function sessionTickerFromEquityQuotes(
-  quotes: readonly { symbol: string; quotedAt: string | null; price: number | null; changePct: number | null }[],
-  source = PUBLIC_EQUITY_SOURCE
+  quotes: readonly { symbol: string; quotedAt: string | null; price: number | null; changePct: number | null; source?: string | null }[],
+  source = ""
 ): SessionTickerQuote[] {
   const out: SessionTickerQuote[] = [];
   for (const quote of quotes) {
     if (typeof quote.price !== "number" || !Number.isFinite(quote.price) || !(quote.price > 0)) continue;
+    const named = typeof quote.source === "string" && quote.source.trim() ? quote.source : source;
     out.push({
       symbol: quote.symbol,
       price: quote.price,
       change: typeof quote.changePct === "number" && Number.isFinite(quote.changePct) ? quote.changePct : null,
-      source,
+      source: named,
       quotedAt: quote.quotedAt,
     });
   }
@@ -492,12 +498,13 @@ function lookupTapeQuote(
 /**
  * One row per directory name.
  * A stored bar for the completed session wins. Otherwise a tape quote is the
- * close only when its quote time is at or after that market's official close
- * on its own exchange date, and that date is the completed session or an
- * earlier one. An earlier print the same day, a later print, and a quote with
- * no time are not a close. A symbol with neither shows its previous stored
- * close, labelled with that date. TAPE-STALE-CLOSE drops that older print on
- * the header tape. This board keeps it.
+ * close only when its source is Twelve Data, its quote time is at or after
+ * that market's official close on its own exchange date, and that date is the
+ * completed session or an earlier one. Yahoo, an unknown source, an earlier
+ * print the same day, a later print, and a quote with no time are not a close.
+ * A symbol with neither shows its previous stored close, labelled with that
+ * date. TAPE-STALE-CLOSE drops that older print on the header tape. This board
+ * keeps it.
  */
 export function buildSessionBoard(input: {
   now: Date;
@@ -528,8 +535,9 @@ export function buildSessionBoard(input: {
     const quotedAt = quote?.quotedAt ? new Date(quote.quotedAt) : null;
     const quoteDate = quotedAt && !Number.isNaN(quotedAt.getTime()) ? exchangeCalendarDate(name.market, quotedAt) : null;
     const quoteClosed = quotedAt != null && !Number.isNaN(quotedAt.getTime()) && isAtOfficialClose(name.market, quotedAt);
+    const quoteApproved = quote != null && tapeQuoteAllowed(quote.source);
     const fromQuote =
-      quote && quoteDate && quoteClosed
+      quote && quoteDate && quoteClosed && quoteApproved
         ? {
             date: quoteDate,
             close: quote.price,
