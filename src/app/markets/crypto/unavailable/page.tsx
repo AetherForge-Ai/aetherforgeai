@@ -31,6 +31,7 @@ export default async function UnavailableCryptoPage({
         signedIn={!!user}
         openFromQuery={sp.buy === "1"}
         market="DEX"
+        pageHeading
       />
     </MarketsAppFrame>
   );
