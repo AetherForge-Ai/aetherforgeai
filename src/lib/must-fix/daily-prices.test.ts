@@ -3,23 +3,25 @@ import { describe, expect, it, vi } from "vitest";
 import { signalRowFromPick } from "@/lib/chat-signals";
 import { dailyPriceDirectory } from "@/lib/daily-price-directory";
 import {
+  absorbHistoryPage,
   appendDailyClose,
-  buildSessionBoard,
   boardToComparison,
+  buildSessionBoard,
   captureDailyCloses,
+  comparisonCsv,
+  createHistoryReadState,
   creditReceiptSymbol,
   creditsChargedToday,
   dailyPricesLogLine,
-  comparisonCsv,
-  isCreditReceipt,
   exactBars,
+  HISTORY_PAGE_SIZE,
+  idemKey,
+  isCreditReceipt,
   joinClosesAndPredictions,
   memoryDailyPriceStore,
   predictionsFromReports,
-  absorbHistoryPage,
-  createHistoryReadState,
-  HISTORY_PAGE_SIZE,
-  idemKey,
+  sessionTableText,
+  sessionTickerFromEquityQuotes,
   type DailyCloseRow,
   type DailyPriceFeed,
 } from "@/lib/daily-price-history";
@@ -34,7 +36,9 @@ import {
 } from "@/lib/daily-price-schedule";
 import { DEFAULT_CAPTURE_BUDGET, DEFAULT_DAILY_CREDIT_CEILING } from "@/lib/daily-price-capture";
 import { DAILY_PRICE_FEEDS, DATA_LICENCE_REVIEW, historyStoreAllowed } from "@/lib/daily-price-sources";
-import { barsFromTwelveValues, canReadTwelveData, isTwelveRateLimit, loadTwelveDailyBars, loadTwelveDailyBatch, parseTwelveBatch, redactSecret, twelveErrorsOnBatch, TwelveCallError, TwelveRateLimit } from "@/lib/daily-price-twelve";
+import { PUBLIC_EQUITY_SOURCE } from "@/lib/data-sources";
+import { tapeCloseIsPreviousSession } from "@/lib/market-freshness";
+import { barsFromTwelveValues, canReadTwelveData, isTwelveRateLimit, loadTwelveDailyBars, loadTwelveDailyBatch, parseTwelveBatch, redactSecret, twelveErrorsOnBatch, TWELVE_DATA_SOURCE, TwelveCallError, TwelveRateLimit } from "@/lib/daily-price-twelve";
 // @ts-expect-error plain script
 import { dailyPricesOnTime } from "../../../scripts/cron-watchdog.mjs";
 import { DAILY_PRICE_CLOSE } from "@/lib/schema/daily-price-history.schema";
@@ -239,7 +243,8 @@ describe("DAILY-PRICES-1 comparison and gaps", () => {
       ],
     });
     expect(mixed[0].close).toBe(12000);
-    expect(mixed[1]).toMatchObject({ date: "2026-07-14", close: null, change: null });
+    expect(mixed[1]).toMatchObject({ date: "2026-07-13", sessionDate: "2026-07-14", close: 36, change: 1, source: "fixture" });
+    expect(mixed[1].closeNote).toBe("13 Jul 2026");
   });
 
   it("stores Twelve Data bars and refuses Yahoo", async () => {
@@ -1071,8 +1076,384 @@ describe("DAILY-PRICES-CAPTURE-1 late fires, errors, and the 60s budget", () => 
     const server = read("src/lib/daily-price-history.server.ts");
     expect(server).toContain("if (chosen && !isCreditReceipt(chosen.symbol))");
     expect(server).toContain("isCreditReceipt(row.symbol)");
-    expect(read("src/app/markets/daily-prices/page.tsx")).toContain("buildSessionBoard({ now, rows: history.ok ? history.rows : [] })");
+    expect(read("src/app/markets/daily-prices/page.tsx")).toContain("rows: history.ok ? history.rows : []");
+    expect(read("src/app/markets/daily-prices/page.tsx")).toContain("sessionTableText(row)");
     expect(read("src/app/markets/daily-prices/export/route.ts")).toContain("comparisonCsv(boardToComparison(board, predictions))");
     expect(read("src/app/api/cron/daily-prices/route.ts")).toContain("creditsAlreadyUsed: stored.creditsToday");
   }, 20_000);
 });
+
+describe("DAILY-PRICES-GAP session close after 17:00", () => {
+  const AIR = { market: "NZX" as const, symbol: "AIR.NZ", name: "Air New Zealand", role: "constituent" as const };
+  const thursday = {
+    date: "2026-11-26",
+    market: "NZX" as const,
+    symbol: "AIR.NZ",
+    close: 0.57,
+    change: 0.01,
+    source: "fixture",
+    captured_at: "2026-11-27T17:07:00.000Z",
+  };
+
+  function quote(quotedAt: string, price: number, change: number) {
+    return { symbol: "AIR.NZ", price, change, source: TWELVE_DATA_SOURCE, quotedAt };
+  }
+
+  function airAt(now: string, ticker: ReturnType<typeof quote>[], rows: DailyCloseRow[] = []) {
+    const board = buildSessionBoard({
+      now: new Date(now),
+      rows,
+      names: [AIR],
+      ticker,
+    });
+    return board[0];
+  }
+
+  it("at 16:59 NZDT keeps the previous session close from the ticker", () => {
+    const row = airAt("2026-11-27T03:59:00.000Z", [quote("2026-11-26T04:00:00.000Z", 0.585, 0.4)]);
+    expect(row).toMatchObject({
+      date: "2026-11-26",
+      sessionDate: "2026-11-26",
+      close: 0.585,
+      change: 0.4,
+      source: TWELVE_DATA_SOURCE,
+      closeNote: null,
+    });
+    expect(sessionTableText(row).close).not.toBe("gap");
+    expect(sessionTableText(row).change).not.toBe("gap");
+    expect(sessionTableText(row).source).toBe(TWELVE_DATA_SOURCE);
+  });
+
+  it("at 17:30 NZDT shows that session's ticker close, not the stored previous day", () => {
+    const row = airAt("2026-11-27T04:30:00.000Z", [quote("2026-11-27T04:00:00.000Z", 0.59, -1.2)], [thursday]);
+    expect(row).toMatchObject({
+      date: "2026-11-27",
+      sessionDate: "2026-11-27",
+      close: 0.59,
+      change: -1.2,
+      source: TWELVE_DATA_SOURCE,
+      closeNote: null,
+    });
+    expect(sessionTableText(row)).toMatchObject({
+      close: expect.not.stringContaining("gap"),
+      change: expect.not.stringContaining("gap"),
+      source: TWELVE_DATA_SOURCE,
+    });
+  });
+
+  it("on Saturday shows Friday's ticker close", () => {
+    const row = airAt("2026-11-27T15:00:00.000Z", [quote("2026-11-27T04:00:00.000Z", 0.59, -1.2)], [thursday]);
+    expect(row).toMatchObject({
+      date: "2026-11-27",
+      sessionDate: "2026-11-27",
+      close: 0.59,
+      change: -1.2,
+      source: TWELVE_DATA_SOURCE,
+      closeNote: null,
+    });
+    expect(sessionTableText(row).source).not.toBe("gap");
+    expect(sessionTableText(row).close).not.toBe("gap");
+  });
+
+  it("on the September DST changeover shows Friday's close in Auckland time", () => {
+    const row = airAt("2026-09-27T04:30:00.000Z", [quote("2026-09-25T05:00:00.000Z", 0.61, 0.2)]);
+    expect(row).toMatchObject({
+      date: "2026-09-25",
+      sessionDate: "2026-09-25",
+      close: 0.61,
+      change: 0.2,
+      source: TWELVE_DATA_SOURCE,
+      closeNote: null,
+    });
+    expect(sessionTableText(row).close).not.toBe("gap");
+    expect(sessionTableText(row).change).not.toBe("gap");
+    expect(sessionTableText(row).source).not.toBe("gap");
+  });
+
+  it("on a public holiday shows the previous close with its date when the tape would drop it", () => {
+    const now = new Date("2026-04-27T05:30:00.000Z");
+    const quotedAt = "2026-04-24T05:00:00.000Z";
+    expect(tapeCloseIsPreviousSession({ nzx: [{ quotedAt }] }, now)).toBe(true);
+    const row = airAt(now.toISOString(), [quote(quotedAt, 0.55, -0.4)]);
+    expect(row).toMatchObject({
+      date: "2026-04-24",
+      sessionDate: "2026-04-27",
+      close: 0.55,
+      change: -0.4,
+      source: TWELVE_DATA_SOURCE,
+    });
+    expect(row.closeNote).toBe("24 Apr 2026");
+    const text = sessionTableText(row);
+    expect(text.close).toContain("24 Apr 2026");
+    expect(text.close).not.toContain("gap");
+    expect(text.change).not.toBe("gap");
+    expect(text.source).toBe(TWELVE_DATA_SOURCE);
+  });
+
+  it("the daily prices table reads the ticker quote instead of leaving a gap", () => {
+    const page = read("src/app/markets/daily-prices/page.tsx");
+    expect(page).toContain("tickerEquityQuotes()");
+    expect(page).toContain("sessionTableText");
+    expect(page).not.toContain('row.source ?? "gap"');
+  });
+
+  it("prints a tape percent with % and a stored price change without one", () => {
+    const stored = airAt("2026-11-27T04:30:00.000Z", [], [thursday]);
+    const tape = airAt("2026-11-27T04:30:00.000Z", [quote("2026-11-27T04:00:00.000Z", 0.59, -1.2)]);
+    expect(stored.change).toBe(0.01);
+    expect(sessionTableText(stored).change).not.toContain("%");
+    expect(tape.change).toBe(-1.2);
+    expect(sessionTableText(tape).change).toContain("%");
+  });
+
+  it("at 14:00 NZDT does not present a live quote as the close", () => {
+    const live = quote("2026-11-27T01:00:00.000Z", 0.6, 1.5);
+    const empty = airAt("2026-11-27T01:00:00.000Z", [live]);
+    expect(empty.close).toBeNull();
+    expect(empty.change).toBeNull();
+    expect(empty.source).toBeNull();
+    expect(sessionTableText(empty).close).toBe("gap");
+    const prior = airAt("2026-11-27T01:00:00.000Z", [live], [thursday]);
+    expect(prior).toMatchObject({ date: "2026-11-26", close: 0.57, change: 0.01, source: "fixture" });
+    expect(sessionTableText(prior).change).not.toContain("%");
+  });
+
+  it("drops a tape quote with no quote time", () => {
+    const undated = { symbol: "AIR.NZ", price: 0.59, change: -1.2, source: PUBLIC_EQUITY_SOURCE, quotedAt: null as unknown as string };
+    const row = airAt("2026-11-27T04:30:00.000Z", [undated]);
+    expect(row.close).toBeNull();
+    expect(sessionTableText(row)).toEqual({ close: "gap", change: "gap", source: "gap" });
+    const kept = airAt("2026-11-27T04:30:00.000Z", [undated], [thursday]);
+    expect(kept).toMatchObject({ date: "2026-11-26", close: 0.57, source: "fixture" });
+  });
+
+  it("matches tape symbols to directory symbols, including a bare AIR and BHP.AX", () => {
+    // 18:30 NZDT is 16:30 in Sydney, so both the NZX and ASX sessions have closed.
+    // tickerEquityQuotes emits { symbol, quotedAt, price, changePct }. Live keys are the
+    // internal tickers fetchLiveQuotes writes (AIR.NZ, BHP.AX), not Twelve's bare stem.
+    const quotedAt = "2026-11-27T04:00:00.000Z";
+    const asxAt = "2026-11-27T05:00:00.000Z";
+    const names = [
+      AIR,
+      { market: "ASX" as const, symbol: "BHP.AX", name: "BHP Group", role: "constituent" as const },
+      { market: "NZX" as const, symbol: "FPH.NZ", name: "Fisher & Paykel Healthcare", role: "constituent" as const },
+      { market: "ASX" as const, symbol: "FPH.AX", name: "Fisher & Paykel Healthcare", role: "constituent" as const },
+    ];
+    const now = new Date("2026-11-27T05:30:00.000Z");
+    const live = sessionTickerFromEquityQuotes([
+      { symbol: "AIR.NZ", quotedAt, price: 0.59, changePct: -1.2 },
+      { symbol: "BHP.AX", quotedAt: asxAt, price: 42.1, changePct: 0.4 },
+      { symbol: "FPH.NZ", quotedAt, price: 36.2, changePct: 0.5 },
+      { symbol: "FPH.AX", quotedAt: asxAt, price: 30.1, changePct: -0.3 },
+    ], TWELVE_DATA_SOURCE);
+    const board = buildSessionBoard({ now, rows: [], names, ticker: live });
+    expect(board.find((row) => row.symbol === "AIR.NZ")?.close).toBe(0.59);
+    expect(sessionTableText(board.find((row) => row.symbol === "AIR.NZ")!).change).toContain("%");
+    expect(board.find((row) => row.symbol === "BHP.AX")?.close).toBe(42.1);
+    expect(board.find((row) => row.symbol === "FPH.NZ")?.close).toBe(36.2);
+    expect(board.find((row) => row.symbol === "FPH.AX")?.close).toBe(30.1);
+
+    const bare = sessionTickerFromEquityQuotes([
+      { symbol: "AIR", quotedAt, price: 0.585, changePct: 0.4 },
+      { symbol: "BHP", quotedAt: asxAt, price: 41, changePct: -0.2 },
+      { symbol: "FPH", quotedAt, price: 99, changePct: 1 },
+    ], TWELVE_DATA_SOURCE);
+    const aliased = buildSessionBoard({ now, rows: [], names, ticker: bare });
+    expect(aliased.find((row) => row.symbol === "AIR.NZ")?.close).toBe(0.585);
+    expect(aliased.find((row) => row.symbol === "BHP.AX")?.close).toBe(41);
+    expect(aliased.find((row) => row.symbol === "FPH.NZ")?.close).toBeNull();
+    expect(aliased.find((row) => row.symbol === "FPH.AX")?.close).toBeNull();
+  });
+
+  it("does not grade a report signal against a tape price", () => {
+    const tape = airAt("2026-11-27T04:30:00.000Z", [quote("2026-11-27T04:00:00.000Z", 0.59, -1.2)]);
+    const graded = boardToComparison(
+      [{ ...tape, captured_at: "2026-11-27T04:00:00.000Z", fromTape: true }],
+      [{ date: "2026-11-27", market: "NZX", symbol: "AIR.NZ", label: "Sell", predictedPrice: 0.5, origin: "report", asOf: "2026-11-27T01:00:00.000Z" }]
+    );
+    const line = graded.find((row) => row.symbol === "AIR.NZ");
+    expect(line?.predictedPrice).toBe(0.5);
+    expect(line?.close).toBeNull();
+    expect(line?.source).toBeNull();
+    expect(comparisonCsv(graded)).not.toContain("0.59");
+  });
+
+  it("a 14:00 quote on the session day is not that day's close at 18:00", () => {
+    const live = quote("2026-11-27T01:00:00.000Z", 0.6, 1.5);
+    const empty = airAt("2026-11-27T05:00:00.000Z", [live]);
+    expect(empty.close).toBeNull();
+    expect(sessionTableText(empty)).toEqual({ close: "gap", change: "gap", source: "gap" });
+    const prior = airAt("2026-11-27T05:00:00.000Z", [live], [thursday]);
+    expect(prior).toMatchObject({ date: "2026-11-26", close: 0.57, change: 0.01, source: "fixture", fromTape: false });
+    expect(sessionTableText(prior).change).not.toContain("%");
+  });
+
+  it("a 17:05 quote is that day's tape close at 18:00", () => {
+    const row = airAt("2026-11-27T05:00:00.000Z", [quote("2026-11-27T04:05:00.000Z", 0.59, -1.2)]);
+    expect(row).toMatchObject({
+      date: "2026-11-27",
+      sessionDate: "2026-11-27",
+      close: 0.59,
+      change: -1.2,
+      source: TWELVE_DATA_SOURCE,
+      fromTape: true,
+      closeNote: null,
+    });
+    expect(sessionTableText(row).change).toContain("%");
+  });
+
+  it("ignores a Yahoo quote at 17:05 and uses a Twelve Data quote at 17:05", () => {
+    const now = "2026-11-27T05:00:00.000Z";
+    const at = "2026-11-27T04:05:00.000Z";
+    const yahoo = airAt(now, [{ symbol: "AIR.NZ", price: 0.59, change: -1.2, source: PUBLIC_EQUITY_SOURCE, quotedAt: at }]);
+    expect(yahoo.close).toBeNull();
+    expect(sessionTableText(yahoo)).toEqual({ close: "gap", change: "gap", source: "gap" });
+    const yahooId = airAt(now, [{ symbol: "AIR.NZ", price: 0.59, change: -1.2, source: "yahoo-finance", quotedAt: at }], [thursday]);
+    expect(yahooId).toMatchObject({ date: "2026-11-26", close: 0.57, source: "fixture", fromTape: false });
+    const unknown = airAt(now, [{ symbol: "AIR.NZ", price: 0.59, change: -1.2, source: "", quotedAt: at }]);
+    expect(unknown.close).toBeNull();
+    const twelve = airAt(now, [{ symbol: "AIR.NZ", price: 0.59, change: -1.2, source: TWELVE_DATA_SOURCE, quotedAt: at }]);
+    expect(twelve).toMatchObject({
+      date: "2026-11-27",
+      close: 0.59,
+      source: TWELVE_DATA_SOURCE,
+      fromTape: true,
+    });
+    expect(sessionTableText(twelve).change).toContain("%");
+    const page = read("src/app/markets/daily-prices/page.tsx");
+    expect(page).toContain("Yahoo Finance is not used here.");
+    expect(page).not.toContain("Yahoo Finance is not stored");
+    expect(page).toContain("A gap is a session Twelve Data did not return.");
+    expect(page).not.toContain("the table shows the quote the market tape already has");
+  });
+
+  it("a 14:00 quote from the previous session is not a prior close", () => {
+    const row = airAt("2026-11-27T21:00:00.000Z", [quote("2026-11-26T01:00:00.000Z", 0.58, 0.3)]);
+    expect(row.sessionDate).toBe("2026-11-27");
+    expect(row.close).toBeNull();
+    expect(sessionTableText(row)).toEqual({ close: "gap", change: "gap", source: "gap" });
+  });
+
+  it("applies the same official-close clock to an ASX symbol", () => {
+    const bhp = { market: "ASX" as const, symbol: "BHP.AX", name: "BHP Group", role: "constituent" as const };
+    const thursdayAsx: DailyCloseRow = {
+      date: "2026-11-26",
+      market: "ASX",
+      symbol: "BHP.AX",
+      close: 41,
+      change: 0.2,
+      source: "fixture",
+      captured_at: "2026-11-27T19:07:00.000Z",
+    };
+    const at = (now: string, quotedAt: string, price: number, rows: DailyCloseRow[] = []) =>
+      buildSessionBoard({
+        now: new Date(now),
+        rows,
+        names: [bhp],
+        ticker: [{ symbol: "BHP.AX", price, change: 0.4, source: TWELVE_DATA_SOURCE, quotedAt }],
+      })[0];
+    const early = at("2026-11-27T07:00:00.000Z", "2026-11-27T03:00:00.000Z", 42);
+    expect(early.close).toBeNull();
+    expect(sessionTableText(early).close).toBe("gap");
+    const kept = at("2026-11-27T07:00:00.000Z", "2026-11-27T03:00:00.000Z", 42, [thursdayAsx]);
+    expect(kept).toMatchObject({ date: "2026-11-26", close: 41, source: "fixture", fromTape: false });
+    const closed = at("2026-11-27T07:00:00.000Z", "2026-11-27T05:05:00.000Z", 42.5);
+    expect(closed).toMatchObject({
+      date: "2026-11-27",
+      sessionDate: "2026-11-27",
+      close: 42.5,
+      source: TWELVE_DATA_SOURCE,
+      fromTape: true,
+    });
+    expect(sessionTableText(closed).change).toContain("%");
+    const stale = at("2026-11-27T23:00:00.000Z", "2026-11-26T03:00:00.000Z", 40);
+    expect(stale.sessionDate).toBe("2026-11-27");
+    expect(stale.close).toBeNull();
+  });
+
+  it("reads the same equity cache /api/ticker writes and does not fetch upstream", () => {
+    const page = read("src/app/markets/daily-prices/page.tsx");
+    const ticker = read("src/lib/public-ticker.ts");
+    const start = ticker.indexOf("export async function tickerEquityQuotes");
+    const end = ticker.indexOf("export async function lastGoodEquityAt");
+    const fn = ticker.slice(start, end);
+    expect(page).toContain("tickerEquityQuotes()");
+    expect(page).not.toContain("fetchLiveQuotes");
+    expect(page).not.toContain("loadPublicTicker");
+    expect(page).not.toContain("twelvedata");
+    expect(fn).toContain("edgeEquityGet");
+    expect(fn).not.toContain("fetch");
+    expect(fn).not.toContain("twelvedata");
+    expect(ticker).toContain("https://af-internal.invalid/ticker-equity-last-good");
+  });
+
+  it("a newer credit receipt does not hide the stored close on the board, page, CSV, or history", () => {
+    const stored: DailyCloseRow = {
+      date: "2026-01-15",
+      market: "NZX",
+      symbol: "AIR.NZ",
+      close: 0.62,
+      change: 0.01,
+      source: TWELVE_DATA_SOURCE,
+      captured_at: "2026-01-15T05:30:00.000Z",
+    };
+    const receipt: DailyCloseRow = {
+      date: "2026-01-17",
+      market: "NZX",
+      symbol: "#A1B2C3D4E5F60718293A4B5C6D7E8F90",
+      close: 1,
+      change: null,
+      source: TWELVE_DATA_SOURCE,
+      captured_at: "2026-01-16T05:30:00.000Z",
+    };
+    const history = createHistoryReadState();
+    absorbHistoryPage(history, [receipt, stored], 2, HISTORY_PAGE_SIZE);
+    expect(history.newest.get("NZX")).toBe("2026-01-15");
+    expect(history.kept.map((row) => row.symbol)).toEqual(["AIR.NZ"]);
+
+    const now = new Date("2026-01-16T05:30:00.000Z");
+    const airName = { market: "NZX" as const, symbol: "AIR.NZ", name: "Air New Zealand", role: "constituent" as const };
+    const fphName = { market: "NZX" as const, symbol: "FPH.NZ", name: "Fisher & Paykel Healthcare", role: "constituent" as const };
+    const board = buildSessionBoard({
+      now,
+      rows: [receipt, stored],
+      names: [airName, fphName],
+      ticker: [{ symbol: "FPH.NZ", price: 36.8, change: 1.1, source: PUBLIC_EQUITY_SOURCE, quotedAt: "2026-01-16T05:30:00.000Z" }],
+    });
+    const air = board.find((row) => row.symbol === "AIR.NZ")!;
+    expect(air).toMatchObject({
+      date: "2026-01-15",
+      sessionDate: "2026-01-16",
+      close: 0.62,
+      change: 0.01,
+      source: TWELVE_DATA_SOURCE,
+      closeNote: "15 Jan 2026",
+      fromTape: false,
+    });
+    expect(sessionTableText(air)).toEqual({
+      close: "0.62 (15 Jan 2026)",
+      change: "0.01",
+      source: TWELVE_DATA_SOURCE,
+    });
+    const empty = board.find((row) => row.symbol === "FPH.NZ")!;
+    expect(sessionTableText(empty)).toEqual({ close: "gap", change: "gap", source: "gap" });
+    expect(empty.source).toBeNull();
+
+    const csv = comparisonCsv(boardToComparison(board, []));
+    expect(csv).toContain("AIR.NZ");
+    expect(csv).toContain("0.62");
+    expect(csv).not.toContain("#");
+    expect(csv).not.toContain(PUBLIC_EQUITY_SOURCE);
+    expect(joinClosesAndPredictions([receipt, stored], []).map((line) => line.symbol)).toEqual(["AIR.NZ"]);
+
+    const page = read("src/app/markets/daily-prices/page.tsx");
+    expect(page).toContain("sessionTableText(row)");
+    expect(page).toContain("buildSessionBoard");
+    expect(page).toContain("Yahoo Finance is not used here.");
+    expect(read("src/app/markets/daily-prices/export/route.ts")).toContain("comparisonCsv(boardToComparison(board, predictions))");
+    const server = read("src/lib/daily-price-history.server.ts");
+    expect(server).toContain("if (chosen && !isCreditReceipt(chosen.symbol))");
+    expect(server).toContain("if (isCreditReceipt(row.symbol) || !dates.has(row.date))");
+  });
+});
+
