@@ -24,6 +24,6 @@ describe("b61: /ledger single redirect", () => {
   });
 
   it("pins the build", () => {
-    expect(read("public/build-version.txt")).toContain("v3-b104-2026-11-27");
+    expect(read("public/build-version.txt")).toContain("v3-b105-2026-11-29");
   });
 });

@@ -25,6 +25,6 @@ describe("b74 M-7 one green for text", () => {
   });
 
   it("pins the build", () => {
-    expect(read("public/build-version.txt").trim()).toBe("v3-b104-2026-11-27");
+    expect(read("public/build-version.txt").trim()).toBe("v3-b105-2026-11-29");
   });
 });
