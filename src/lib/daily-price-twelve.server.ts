@@ -1,6 +1,6 @@
 import "server-only";
 
-import { isTwelveRateLimit, loadTwelveDailyBars, loadTwelveDailyBatch, TwelveRateLimit, type TwelveBatchFetchRequest, type TwelveFetchRequest } from "@/lib/daily-price-twelve";
+import { isTwelveRateLimit, loadTwelveDailyBars, loadTwelveDailyBatch, TwelveCallError, TwelveRateLimit, type TwelveBatchFetchRequest, type TwelveFetchRequest } from "@/lib/daily-price-twelve";
 import type { FeedBar } from "@/lib/daily-price-history";
 import type { DirectoryName } from "@/lib/daily-price-directory";
 import type { DailyMarket } from "@/lib/daily-price-sources";
@@ -48,8 +48,9 @@ export async function fetchTwelveDailyBatch(
       if (res.status === 429 || isTwelveRateLimit(body, res.status)) throw new TwelveRateLimit();
       if (!res.ok) {
         console.error(`[daily-prices] Twelve Data HTTP ${res.status} for ${req.symbols.length} symbols`);
-        return null;
+        throw new TwelveCallError("http", res.status);
       }
+      if (body == null) throw new TwelveCallError("null", null);
       return body;
     },
   });

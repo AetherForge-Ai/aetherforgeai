@@ -1,9 +1,11 @@
 /**
- * Morning capture from 06:07 through 07:07 Pacific/Auckland, every 5 minutes.
+ * Capture from 06:07 through 23:59 Pacific/Auckland.
  *
- * GitHub cron is UTC and does not follow DST. NZDT is UTC+13 and NZST is UTC+12,
- * so each Auckland slot is scheduled twice. The route keeps only the fires whose
- * Pacific/Auckland clock is inside this window.
+ * GitHub cron is UTC and does not follow DST. The schedule fires every 20 minutes
+ * at :07, :27 and :47, off :00 and :15, from 17:07 UTC through 10:47 UTC. That
+ * covers about 06:07 to 22:00 Auckland in both NZDT (UTC+13) and NZST (UTC+12).
+ * The route keeps any fire whose Auckland clock is inside 06:07–23:59, including
+ * a late fire that is not on a scheduled minute.
  */
 
 import type { Exchange } from "@/lib/market-intel";
@@ -12,19 +14,26 @@ export const AUCKLAND_ZONE = "Pacific/Auckland";
 export const CAPTURE_HOUR = 6;
 export const CAPTURE_MINUTE = 7;
 
-/** 06:07, 06:12, … 06:57, 07:02, 07:07. Thirteen fires, about one hour. */
-export const CAPTURE_SLOTS: readonly { hour: number; minute: number }[] = Array.from({ length: 13 }, (_, index) => {
-  const minutes = 6 * 60 + 7 + index * 5;
-  return { hour: Math.floor(minutes / 60), minute: minutes % 60 };
-});
+/** Auckland :07, :27 and :47 from 06:07 through 23:47. The cron grid, not the whole window. */
+export const CAPTURE_SLOTS: readonly { hour: number; minute: number }[] = (() => {
+  const slots: { hour: number; minute: number }[] = [];
+  for (let hour = 6; hour <= 23; hour++) {
+    for (const minute of [7, 27, 47]) slots.push({ hour, minute });
+  }
+  return slots;
+})();
 
-/** NZDT 06:07–06:57. NZST at these UTC times is 05:07–05:57, outside the window. */
-export const DAILY_PRICE_CRON_NZDT = "7,12,17,22,27,32,37,42,47,52,57 17 * * *";
-/** NZDT 07:02–07:57 and NZST 06:02–06:57. The route drops the ones outside 06:07–07:07. */
-export const DAILY_PRICE_CRON_UTC18 = "2,7,12,17,22,27,32,37,42,47,52,57 18 * * *";
-/** NZST 07:02 and 07:07. NZDT at these UTC times is 08:02 and 08:07, outside the window. */
-export const DAILY_PRICE_CRON_NZST = "2,7 19 * * *";
-export const DAILY_PRICE_CRONS = [DAILY_PRICE_CRON_NZDT, DAILY_PRICE_CRON_UTC18, DAILY_PRICE_CRON_NZST] as const;
+/**
+ * 17:07–23:47 UTC. NZDT is 06:07–12:47. NZST is 05:07–11:47; the route drops 05:xx.
+ * Minutes stay off :00 and :15.
+ */
+export const DAILY_PRICE_CRON_UTC_LATE = "7,27,47 17-23 * * *";
+/** 00:07–10:47 UTC. NZDT is 13:07–23:47. NZST is 12:07–22:47. */
+export const DAILY_PRICE_CRON_UTC_EARLY = "7,27,47 0-10 * * *";
+export const DAILY_PRICE_CRONS = [DAILY_PRICE_CRON_UTC_LATE, DAILY_PRICE_CRON_UTC_EARLY] as const;
+
+const CAPTURE_UTC_HOURS = [17, 18, 19, 20, 21, 22, 23, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+const CAPTURE_UTC_MINUTES = [7, 27, 47];
 
 export interface AucklandWall {
   iso: string;
@@ -53,11 +62,11 @@ export function aucklandWall(now: Date): AucklandWall {
   };
 }
 
-/** True from 06:07 through 07:07 inclusive in Auckland. */
+/** True from 06:07 through 23:59 inclusive in Auckland. A later same-day fire still captures. */
 export function isAucklandCaptureWindow(now: Date): boolean {
   const wall = aucklandWall(now);
   const minutes = wall.hour * 60 + wall.minute;
-  return minutes >= 6 * 60 + 7 && minutes <= 7 * 60 + 7;
+  return minutes >= 6 * 60 + 7 && minutes <= 23 * 60 + 59;
 }
 
 export function isAucklandCaptureSlot(wall: { hour: number; minute: number }): boolean {
@@ -78,15 +87,14 @@ export function utcForAuckland(year: number, month: number, day: number, hour: n
   return null;
 }
 
-/** Most recent scheduled morning slot at or before `now` (every 5 minutes, 06:07–07:07 Auckland). */
+/** Most recent scheduled slot at or before `now` whose Auckland clock is inside the capture window. */
 export function latestAucklandCapture(now: Date): Date | null {
   const t = now.getTime();
   let best: number | null = null;
   const anchor = new Date(t);
-  const utcMinutes = [2, 7, 12, 17, 22, 27, 32, 37, 42, 47, 52, 57];
   for (let day = -2; day <= 1; day++) {
-    for (const hour of [17, 18, 19]) {
-      for (const minute of utcMinutes) {
+    for (const hour of CAPTURE_UTC_HOURS) {
+      for (const minute of CAPTURE_UTC_MINUTES) {
         const utc = Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth(), anchor.getUTCDate() + day, hour, minute, 0, 0);
         if (utc > t) continue;
         if (!isAucklandCaptureSlot(aucklandWall(new Date(utc)))) continue;

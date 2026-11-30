@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 // @ts-expect-error plain .mjs script, no type declarations
-import { decide, GRACE_MIN, JOBS, latestDaily, latestEvery6h } from "../../scripts/cron-watchdog.mjs";
+import { dailyPricesOnTime, decide, GRACE_MIN, JOBS, latestDaily, latestEvery6h } from "../../scripts/cron-watchdog.mjs";
 
 const at = (iso: string) => Date.parse(iso);
 const slotOf = (job: string, now: number) => JOBS.find((j: { job: string }) => j.job === job).slot(now);
@@ -50,6 +50,21 @@ describe("b53b cron watchdog slots", () => {
     expect(decide({ now, slot, successes: [], busy: true }).dispatch).toBe(false);
     expect(decide({ now, slot, successes: [], dispatchesSince: 2 }).dispatch).toBe(false);
     expect(decide({ now, slot, successes: [], dispatchesSince: 1 }).dispatch).toBe(true);
+  });
+  it("a daily-prices no-op is not on time", () => {
+    const noop = "[daily-prices] ran=false inserted=0 gaps=0 deferred=0 credits=0 complete=false twelveErrors=http:0,null:0,timeout:0,missing:0 status=";
+    const stored = "[daily-prices] ran=true inserted=4 gaps=0 deferred=20 credits=8 complete=false twelveErrors=http:0,null:0,timeout:0,missing:0 status=";
+    const done = "[daily-prices] ran=true inserted=0 gaps=0 deferred=0 credits=0 complete=true twelveErrors=http:0,null:0,timeout:0,missing:0 status=";
+    const failed = "[daily-prices] ran=true inserted=0 gaps=8 deferred=0 credits=8 complete=false twelveErrors=http:8,null:0,timeout:0,missing:0 status=401";
+    expect(dailyPricesOnTime(noop)).toBe(false);
+    expect(dailyPricesOnTime(stored)).toBe(true);
+    expect(dailyPricesOnTime(done)).toBe(true);
+    expect(dailyPricesOnTime(failed)).toBe(false);
+    expect(dailyPricesOnTime("HTTP 200\n{\"ran\":false,\"reason\":\"outside-auckland-window\"}")).toBe(false);
+    expect(dailyPricesOnTime("")).toBe(false);
+    const source = readFileSync("scripts/cron-watchdog.mjs", "utf8");
+    expect(source).toContain('job === "daily-prices"');
+    expect(source).toContain("dailyPricesOnTime");
   });
   it("the workflow runs the script with only the workflow token", () => {
     const wf = readFileSync(".github/workflows/cron-fallback.yml", "utf8");
