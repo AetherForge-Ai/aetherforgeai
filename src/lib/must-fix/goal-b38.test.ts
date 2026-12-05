@@ -15,7 +15,7 @@ function mem() {
 
 describe("b38 build", () => {
   it("pins the build", () => {
-    expect(read("public/build-version.txt").trim()).toBe("v3-b106-2026-11-29");
+    expect(read("public/build-version.txt").trim()).toBe("v3-b107-2026-12-05");
   });
 });
 

@@ -40,6 +40,6 @@ describe("b47 P3", () => {
     expect(read("src/lib/sign-out.ts")).not.toContain("beforeunload\", ");
   });
   it("build marker", () => {
-    expect(read("public/build-version.txt")).toContain("v3-b106-2026-11-29");
+    expect(read("public/build-version.txt")).toContain("v3-b107-2026-12-05");
   });
 });
