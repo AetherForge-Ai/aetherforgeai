@@ -94,6 +94,87 @@ export class TwelveRateLimit extends Error {
   }
 }
 
+export interface TwelveErrorCounts {
+  http: number;
+  null: number;
+  timeout: number;
+  missing: number;
+  /** First upstream HTTP status in this batch, if one was seen. */
+  status: number | null;
+}
+
+export function emptyTwelveErrors(): TwelveErrorCounts {
+  return { http: 0, null: 0, timeout: 0, missing: 0, status: null };
+}
+
+/** A Twelve Data call that spent a credit and did not return bars. The message is the kind, never the URL or the key. */
+export class TwelveCallError extends Error {
+  readonly kind: "http" | "null" | "timeout" | "missing";
+  readonly status: number | null;
+  constructor(kind: "http" | "null" | "timeout" | "missing", status: number | null) {
+    super(kind);
+    this.name = "TwelveCallError";
+    this.kind = kind;
+    this.status = status;
+  }
+}
+
+export function isTwelveTimeout(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const name = "name" in err ? String((err as { name?: unknown }).name) : "";
+  if (name === "TimeoutError" || name === "AbortError") return true;
+  const message = err instanceof Error ? err.message : "";
+  return /timeout|aborted/i.test(message);
+}
+
+const TWELVE_ERRORS = Symbol("twelveErrors");
+
+export function withTwelveErrors<T extends Map<string, FeedBar[] | null>>(map: T, errors: TwelveErrorCounts): T {
+  Object.defineProperty(map, TWELVE_ERRORS, { value: errors });
+  return map;
+}
+
+export function twelveErrorsOnBatch(value: object): TwelveErrorCounts | null {
+  const found = (value as { [TWELVE_ERRORS]?: TwelveErrorCounts })[TWELVE_ERRORS];
+  return found ?? null;
+}
+
+function topLevelFailure(body: unknown): { status: number | null } | null {
+  if (!body || typeof body !== "object") return null;
+  const record = body as { status?: unknown; code?: unknown; values?: unknown };
+  const failed = record.status === "error" || (typeof record.code === "number" && record.code >= 400 && !Array.isArray(record.values));
+  if (!failed) return null;
+  return { status: typeof record.code === "number" ? record.code : null };
+}
+
+/** Per-symbol misses on an otherwise parsed batch. A stored bar is not an error. */
+export function tallyTwelveSymbolErrors(
+  body: unknown,
+  requests: readonly TwelveSymbolRequest[],
+  parsed: ReadonlyMap<string, FeedBar[] | null>
+): TwelveErrorCounts {
+  const errors = emptyTwelveErrors();
+  const record = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+  for (const request of requests) {
+    if (parsed.get(request.internal) != null) continue;
+    const node = record[request.provider] ?? record[request.provider.toUpperCase()];
+    if (!node || typeof node !== "object") {
+      errors.missing += 1;
+      continue;
+    }
+    const row = node as { code?: unknown; values?: unknown };
+    if (typeof row.code === "number") {
+      errors.http += 1;
+      if (errors.status == null) errors.status = row.code;
+    } else if (row.values == null) {
+      errors.null += 1;
+    } else {
+      errors.missing += 1;
+    }
+  }
+  return errors;
+}
+
 function nodeIsRateLimit(node: unknown): boolean {
   if (!node || typeof node !== "object") return false;
   const record = node as { code?: unknown; message?: unknown };
@@ -226,11 +307,16 @@ export async function loadTwelveDailyBatch(args: {
   try {
     body = await args.fetchImpl({ url, symbols: requests.map((request) => request.provider), country, apiKey });
   } catch (err) {
+    if (isTwelveRateLimitError(err) || err instanceof TwelveCallError) throw err;
     const message = err instanceof Error ? err.message : "failed";
     console.error(`[daily-prices] Twelve Data batch failed: ${redactSecret(message, apiKey)}`);
-    return empty;
+    if (isTwelveTimeout(err)) throw new TwelveCallError("timeout", null);
+    throw new TwelveCallError("missing", null);
   }
-  if (body == null) return empty;
+  if (body == null) throw new TwelveCallError("null", null);
   if (isTwelveRateLimit(body)) throw new TwelveRateLimit();
-  return parseTwelveBatch(body, requests, args.dates);
+  const failed = topLevelFailure(body);
+  if (failed) throw new TwelveCallError("http", failed.status);
+  const parsed = parseTwelveBatch(body, requests, args.dates);
+  return withTwelveErrors(parsed, tallyTwelveSymbolErrors(body, requests, parsed));
 }
