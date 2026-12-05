@@ -1,0 +1,190 @@
+[
+  {
+    "id": "G01",
+    "title": "Under de minimis",
+    "inputs": {
+      "peak_cost_nzd": "49999.99"
+    },
+    "working": "49,999.99 <= 50,000 -> exempt",
+    "expected": {
+      "fif_applies": false,
+      "fif_income": "0.00"
+    }
+  },
+  {
+    "id": "G02",
+    "title": "Exactly at NZ$50,000.00",
+    "inputs": {
+      "peak_cost_nzd": "50000.00"
+    },
+    "working": "CQ 5(1)(d): FIF income only if cost > 50,000 -> exempt",
+    "expected": {
+      "fif_applies": false,
+      "fif_income": "0.00"
+    }
+  },
+  {
+    "id": "G03",
+    "title": "Over for one day (buy then sell inside the year)",
+    "inputs": {
+      "lot1_cost": "30000.00",
+      "lot2_cost_bought_10Jun_sold_20Jun": "20000.01",
+      "cost_31Mar": "30000.00"
+    },
+    "working": "peak cost 50000.01 > 50,000 at any time -> FIF applies even though 31 Mar cost is 30,000",
+    "expected": {
+      "fif_applies": true,
+      "peak_cost": "50000.01"
+    }
+  },
+  {
+    "id": "G04",
+    "title": "FDR basic",
+    "inputs": {
+      "opening_mv": "120000.00"
+    },
+    "working": "5% x 120,000.00",
+    "expected": {
+      "fdr": "6000.00"
+    }
+  },
+  {
+    "id": "G05",
+    "title": "FDR with quick sale adjustment",
+    "inputs": {
+      "opening_shares": 1000,
+      "opening_mv": "80000.00",
+      "buy": "500 sh for 10,200.00",
+      "sell": "300 sh for 6,900.00"
+    },
+    "working": "peak 1500, closing 1200, PHD=min(1500-1000,1500-1200)=300; avg cost 20.40; PHM=5%x300x20.40=306.00; actual gain=300x(23.00-20.40)=780.00; QSA=lesser=306.00; FDR=4,000.00+306.00",
+    "expected": {
+      "quick_sale": "306.00",
+      "fdr": "4306.00"
+    }
+  },
+  {
+    "id": "G06",
+    "title": "CV portfolio loss floored at zero",
+    "inputs": {
+      "A": "open 100,000.00 close 90,000.00",
+      "B": "open 60,000.00 close 62,000.00"
+    },
+    "working": "CV -10000.00+2000.00=-8000.00 -> floored 0.00 (EX 51(8)); FDR 8000.00; lower = CV 0.00",
+    "expected": {
+      "cv_raw": "-8000.00",
+      "method": "CV",
+      "fif_income": "0.00"
+    }
+  },
+  {
+    "id": "G07",
+    "title": "IRD IR461 'Bill Murphy' example (official)",
+    "inputs": {
+      "A": "100k->102k",
+      "B": "100k->110k",
+      "C": "100k->80k"
+    },
+    "working": "FDR 15,000.00; CV -8000.00 -> 0",
+    "expected": {
+      "fdr": "15000.00",
+      "cv_raw": "-8000.00",
+      "method": "CV",
+      "fif_income": "0.00"
+    }
+  },
+  {
+    "id": "G08",
+    "title": "CV lower than FDR, with dividend in gains",
+    "inputs": {
+      "open": "100,000.00",
+      "close": "102,000.00",
+      "dividend_gross_incl_fwt": "1,000.00"
+    },
+    "working": "(102,000+1,000)-(100,000+0)=3000.00 < FDR 5,000.00",
+    "expected": {
+      "method": "CV",
+      "fif_income": "3000.00"
+    }
+  },
+  {
+    "id": "G09",
+    "title": "ASX-exempt share excluded from threshold",
+    "inputs": {
+      "asx_exempt_cost": "70000.00",
+      "us_cost": "30000.00",
+      "asx_dividend_gross": "2000.00"
+    },
+    "working": "attributing cost = 30,000.00 (ASX exempt under EX 35 not counted) -> exempt; ASX dividend 2,000.00 is ordinary overseas dividend income",
+    "expected": {
+      "attributing_peak_cost": "30000.00",
+      "fif_applies": false,
+      "taxable_overseas_dividend": "2000.00"
+    }
+  },
+  {
+    "id": "G10",
+    "title": "Mixed portfolio (US + UK attributing, NZ ignored, ASX exempt)",
+    "inputs": {
+      "US": "open 60,000 close 66,000 div 900 bought 5,000",
+      "UK": "open 40,000 close 37,000 div 1,200",
+      "NZ": "ignored (not FIF)",
+      "ASX_exempt": "ignored"
+    },
+    "working": "FDR 3,000+2,000=5000.00; CV US 1900.00 + UK -1800.00 = 100.00; lower",
+    "expected": {
+      "fdr": "5000.00",
+      "cv": "100.00",
+      "method": "CV",
+      "fif_income": "100.00"
+    }
+  },
+  {
+    "id": "G11",
+    "title": "FX conversion, EX 57 options and 4dp rate rounding (synthetic rates)",
+    "inputs": {
+      "cost_usd": "30,000.00",
+      "day_rate_nzd_per_usd": "1.712345",
+      "avg_15th_rate": "1.6890"
+    },
+    "working": "EX 57(2)(a) day rate vs (2)(b) average of 15th-of-month rates; also shows effect of rounding the rate to 4dp first",
+    "expected": {
+      "day_rate_nzd": "51370.35",
+      "day_rate_4dp_nzd": "51369.00",
+      "difference": "1.35",
+      "avg_rate_nzd": "50670.00"
+    }
+  },
+  {
+    "id": "G12",
+    "title": "NZ cash dividend, full imputation, RWT 33%",
+    "inputs": {
+      "cash_dividend": "720.00",
+      "imputation_credit": "280.00"
+    },
+    "working": "RWT=(0.33x(720+280))-280=50.00; gross taxable 1,000.00; credits IC 280.00 + RWT 50.00; net cash 670.00",
+    "expected": {
+      "gross_dividend": "1000.00",
+      "rwt": "50.00",
+      "net_cash": "670.00",
+      "total_credits": "330.00"
+    }
+  },
+  {
+    "id": "G13",
+    "title": "Foreign tax credit capped at NZ tax on FIF income (FDR)",
+    "inputs": {
+      "peak_cost": "55000.00 (over threshold)",
+      "opening_mv": "12000.00",
+      "us_dividend_gross": "2000.00",
+      "us_fwt": "300.00",
+      "marginal_rate_assumed": "33%"
+    },
+    "working": "FDR 600.00; NZ tax at 33% = 198.00; FWT 300.00 within 15% treaty cap (300.00) but credit limited to NZ tax on the income (LJ 5) -> 198.00",
+    "expected": {
+      "fif_income": "600.00",
+      "credit_allowed": "198.00",
+      "code_today_would_show": "300.00"
+    }
+  }
+]
