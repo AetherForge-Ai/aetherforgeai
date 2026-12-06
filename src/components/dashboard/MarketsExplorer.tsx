@@ -35,6 +35,7 @@ import {
   stalePriceReason,
 } from "@/lib/crypto-market";
 import { coinDisplayName } from "@/lib/crypto-names";
+import { sortCoinsByMarketCap } from "@/lib/crypto-official-list";
 import { dexPrintedLabel } from "@/lib/market-freshness";
 import { formatDisplayClock, formatFxInput, formatUnitPrice, usdToNzd } from "@/lib/currency";
 import { cn } from "@/lib/utils";
@@ -602,10 +603,7 @@ export function MarketsExplorer({
       if ((!crypto.coins.length && seedCrypto.length) || (seedCrypto.length > crypto.coins.length && seedCrypto.length > 0)) {
         all = seedDisplayRows(seedCrypto, "Crypto");
       } else {
-      const top = [...crypto.coins]
-        .filter((c) => coinHasLivePrice(c))
-        .sort((a, b) => (a.rank ?? 999999) - (b.rank ?? 999999))
-        .slice(0, CRYPTO_TOP_N);
+      const top = sortCoinsByMarketCap([...crypto.coins].filter((c) => coinHasLivePrice(c))).slice(0, CRYPTO_TOP_N);
       all = top.map((c) => ({
         key: c.id,
         ticker: stripLastGoodCell(c.symbol).toUpperCase(),

@@ -12,6 +12,7 @@ import { loadTop400Markets } from "@/lib/crypto-source";
 import { fmtCompactNum, resolveSevenDayChange } from "@/lib/crypto-market";
 import { publicCoinSlug } from "@/lib/crypto-slug";
 import { formatDisplayDateTime, formatSignedPercent, formatUnitPrice } from "@/lib/currency";
+import { sortCoinsByMarketCap } from "@/lib/crypto-official-list";
 import { PUBLIC_SEED_ROWS, type PublicMarketIndex, type PublicPriceRow, type PublicPriceTab } from "@/lib/public-market-types";
 import { boardCoverage, pageListings } from "@/lib/stock-catalog";
 import { loadSavedQuoteLine, loadStockBoardPage } from "@/lib/stock-board.server";
@@ -118,7 +119,7 @@ async function loadEquityTab(board: StockBoard): Promise<PublicPriceTab> {
 type CryptoTabCoin = Awaited<ReturnType<typeof loadTop400Markets>>["coins"][number];
 /** b37 H-1: one mapping for the live list and the stored snapshot. */
 function cryptoRowsFromCoins(coins: CryptoTabCoin[], quotedAt: string): PublicPriceRow[] {
-  return coins
+  return sortCoinsByMarketCap(coins)
     .filter((coin) => !isJunkCoin(coin.id, coin.name, coin.symbol))
     // Goal b12 G-17: no tokenised stocks or wrapped/bridged/staked duplicates, and
     // only coins whose page can show cap, volume, supply and 1h change.
@@ -182,7 +183,7 @@ async function readCryptoTabFromSnapshot(): Promise<PublicPriceTab | null> {
     const edge = await within(edgeSnapshotGet<Snap>(300), null, 400);
     const snap = edge?.coins?.length ? edge : await within(readCryptoSnapshot(1_500), null, 1_800);
     if (!snap?.coins.length) return null;
-    const coins = snap.coins.filter((coin) => coin.price > 0).slice(0, COIN_PAGE) as CryptoTabCoin[];
+    const coins = sortCoinsByMarketCap(snap.coins.filter((coin) => coin.price > 0)).slice(0, COIN_PAGE) as CryptoTabCoin[];
     const rows = cryptoRowsFromCoins(coins, snap.at);
     if (!rows.length) return null;
     return { id: "CRYPTO", title: "Crypto", asOf: pricesAsAtLabel(snap.at) || asOfLabel(snap.at), rows, listCount: coins.length };
@@ -196,7 +197,7 @@ let lastCryptoAsAt = "";
 async function loadCryptoTab(): Promise<PublicPriceTab> {
   try {
     const page = await loadTop400Markets();
-    let coins = page.coins.filter((coin) => coin.price > 0).slice(0, COIN_PAGE);
+    let coins = sortCoinsByMarketCap(page.coins.filter((coin) => coin.price > 0)).slice(0, COIN_PAGE);
     const head = coins.slice(0, DOCUMENT_ROWS);
     if (head.some((coin) => coin.change1h == null || coin.circulatingSupply == null || resolveSevenDayChange(coin.change7d, coin.sparkline7d) == null)) {
       try {

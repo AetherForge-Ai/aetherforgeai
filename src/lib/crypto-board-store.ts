@@ -72,6 +72,7 @@ import {
 import { collisionIdsForTicker, paprikaIdForSymbol } from "@/lib/crypto-listed-match";
 import { coinDisplayName } from "@/lib/crypto-names";
 import { dedupeCoinsById, renamedCoinSymbol, resolvableCoinId, type CoinMarket } from "@/lib/crypto-market";
+import { sortCoinsByMarketCap } from "@/lib/crypto-official-list";
 import { persistCryptoSnapshot, persistDexReport, persistDexSnapshot, readCryptoSnapshot, readDexSnapshot } from "@/lib/crypto-snapshot";
 import { publicSourceAllowed } from "@/lib/swyftx-display";
 
@@ -613,7 +614,7 @@ function gateCoins(coins: CoinMarket[]): CoinMarket[] {
 export const CRYPTO_HARD_STALE_MS = 30 * 60 * 1000;
 
 function presentCrypto(coins: CoinMarket[], at: string | null, version = 0): SharedCryptoBoard {
-  const listed = coins.map((coin) => presentListedCoin(coin));
+  const listed = sortCoinsByMarketCap(coins.map((coin) => presentListedCoin(coin)));
   const sources = listed.map((coin) => coin.source || "coingecko");
   const short =
     coins.length > 0 && coins.length < MARKET_SNAPSHOT_TARGET ? listedMarketNotice(coins.length, "short") : null;

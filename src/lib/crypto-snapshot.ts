@@ -1046,6 +1046,7 @@ export async function readDexSnapshot(timeoutMs = SNAPSHOT_READ_TIMEOUT_MS): Pro
 
 export { CRYPTO_PARTIAL_REFRESH_AFTER_MS, CRYPTO_ROW_DELAYED_AFTER_MS, mergeStaleCryptoList, unionCryptoList, cryptoRowDelayed } from "@/lib/crypto-row-delay";
 import { CRYPTO_PARTIAL_REFRESH_AFTER_MS, countMergeableRows, mergeStaleCryptoList, unionCryptoList } from "@/lib/crypto-row-delay";
+import { coingeckoOfficialWriteRefused } from "@/lib/crypto-official-list";
 
 /** A refreshed list must keep at least this share of the saved list's rows to replace it. */
 export const CRYPTO_REPLACE_MIN_SHARE = 0.9;
@@ -1077,6 +1078,19 @@ export async function persistCryptoSnapshot(coins: CoinMarket[], at = new Date()
   // A shorter list must not replace a longer verified list, even when the
   // shorter list itself has prices and market caps.
   if (existing) {
+    // Official 400 (BTC and ETH already on the list): a short CoinGecko pull
+    // (266/400) or one missing BTC/ETH is refused outright. No merge, so the
+    // 1 Dec miss (no majors, not market-cap order) cannot be written back.
+    if (coingeckoOfficialWriteRefused(existing.coins, tagged)) {
+      const age = Date.parse(at) - Date.parse(existing.at || "");
+      recordCryptoAttempt(
+        false,
+        new Error("unavailable: shorter or unverified list kept the official one"),
+        Date.now(),
+        guardDetail("official-keep", existing, tagged, age)
+      );
+      return;
+    }
     const existingVerified = snapshotWorthSaving(existing.coins);
     const incomingVerified = snapshotWorthSaving(tagged);
     if (!incomingVerified) {
