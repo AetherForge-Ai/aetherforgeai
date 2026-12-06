@@ -112,11 +112,24 @@ function row(coin: CoinMarket): PublicPriceRow {
     change: "+1.00%",
     href: `/markets/crypto/${coin.id}`,
     usd: coin.price,
+    marketCap: coin.marketCap,
     changePct: 1,
     quoteId: coin.id,
     source: "CoinGecko",
     asOf: "as of 7 Dec 2026, 9:00 am",
   };
+}
+
+/** CoinGecko rows that still include BTC and ETH, so only the length decides the guard. */
+function sizedOfficialIncoming(length: number): CoinMarket[] {
+  return Array.from({ length }, (_, index) =>
+    coin({
+      symbol: index === 0 ? "BTC" : index === 1 ? "ETH" : `B${index}`,
+      id: `bound-${index}`,
+      marketCap: 2_000_000_000 - index,
+      price: 2,
+    })
+  );
 }
 
 function firstPaintIndex(coins: CoinMarket[]): PublicMarketIndex {
@@ -158,6 +171,32 @@ describe("CRYPTO-LIST-1 official list order and write refusal", () => {
     // A list that is not the official 400 is not rewritten here.
     expect(coingeckoOfficialWriteRefused(missing, short)).toBe(false);
     expect(coingeckoOfficialWriteRefused(kept, kept)).toBe(false);
+  });
+
+  it("refuses 359 rows against a kept 400 and allows 360", async () => {
+    const kept = officialList();
+    const refused = sizedOfficialIncoming(359);
+    const allowed = sizedOfficialIncoming(360);
+    expect(coingeckoOfficialWriteRefused(kept, refused)).toBe(true);
+    expect(coingeckoOfficialWriteRefused(kept, allowed)).toBe(false);
+
+    installSnapshotDurable(memoryDurable());
+    const at = "2026-12-07T00:00:00.000Z";
+    await persistCryptoSnapshot(kept, at);
+    clearSnapshotMemory();
+
+    await persistCryptoSnapshot(refused, "2026-12-07T00:02:00.000Z");
+    clearSnapshotMemory();
+    const held = await readCryptoSnapshot(50);
+    expect(held?.at).toBe(at);
+    expect(held?.coins).toHaveLength(400);
+
+    await persistCryptoSnapshot(allowed, "2026-12-07T00:04:00.000Z");
+    clearSnapshotMemory();
+    const written = await readCryptoSnapshot(50);
+    expect(written?.at).toBe("2026-12-07T00:04:00.000Z");
+    expect(written?.coins.some((coin) => coin.symbol === "BTC")).toBe(true);
+    expect(written?.coins.some((coin) => coin.symbol === "ETH")).toBe(true);
   });
 
   it("keeps the last-good 400 when an amber CoinGecko refresh is short or missing majors", async () => {
@@ -214,28 +253,41 @@ describe("CRYPTO-LIST-1 first paint of /markets?tab=crypto", () => {
     expect(cryptoFirstPaintIndex(filled, empty)).toBe(filled);
     const page = read("src/app/markets/page.tsx");
     expect(page).toMatch(/withDeadline\(ensureCryptoTab\(built\), 400, built\)/);
+    expect(page).toContain("const CRYPTO_SNAPSHOT_PAINT_MS = 1_500");
+    expect(page).toMatch(/withDeadline<PublicMarketIndex \| null>\(\s*ensureCryptoTab\(built \?\? \{ tabs: \[\], priceRowCount: 0 \}\),\s*CRYPTO_SNAPSHOT_PAINT_MS,\s*bounded,/);
     expect(page).toContain('tab === "CRYPTO" && cryptoTabRowCount(bounded) === 0');
     expect(page).toContain("cryptoFirstPaintIndex");
+    expect(page).toContain('if (!index) return <MarketsTimeout />');
+    expect(page).toContain('if (tab === "CRYPTO" && !bounded && cryptoTabRowCount(index) === 0) return <MarketsTimeout />');
     expect(read("src/lib/public-market-index.ts")).toContain("sortCoinsByMarketCap");
     expect(read("src/lib/crypto-snapshot.ts")).toContain("coingeckoOfficialWriteRefused");
-    expect(read("src/components/dashboard/MarketsExplorer.tsx")).toContain("sortCoinsByMarketCap");
+    const explorer = read("src/components/dashboard/MarketsExplorer.tsx");
+    expect(explorer).toContain("sortCoinsByMarketCap(seedCryptoTab?.rows ?? [])");
+    expect(explorer).toContain('market === "Crypto" ? sortCoinsByMarketCap(rows) : rows');
   });
 
   it("server HTML shows the official rows, not an empty Loading prices body", () => {
+    const painted = firstPaintIndex(officialList());
+    const tab = painted.tabs[0];
+    const index = { ...painted, tabs: [{ ...tab, rows: [...tab.rows].reverse() }] };
     const html = renderToStaticMarkup(
       createElement(MarketsPageContent, {
         preview: true,
         initialTab: "CRYPTO",
-        index: firstPaintIndex(officialList()),
+        index,
       })
     );
     const board = html.slice(html.indexOf("data-markets-board"));
     const btc = board.indexOf(">BTC<");
     const eth = board.indexOf(">ETH<");
+    const usdt = board.indexOf(">USDT<");
+    const bnb = board.indexOf(">BNB<");
     const sol = board.indexOf(">SOL<");
     expect(btc).toBeGreaterThan(-1);
     expect(eth).toBeGreaterThan(btc);
-    expect(sol).toBeGreaterThan(eth);
+    expect(usdt).toBeGreaterThan(eth);
+    expect(bnb).toBeGreaterThan(usdt);
+    expect(sol).toBeGreaterThan(bnb);
     expect(html).toContain("Showing 400 of up to 400");
     expect(html).toContain("400 coins");
     expect(html).not.toContain("Loading prices");

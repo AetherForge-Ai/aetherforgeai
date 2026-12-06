@@ -9,6 +9,7 @@ import { MarketsPageContent } from "@/components/dashboard/MarketsPageContent";
 import { parseMarketsTab } from "@/lib/market-detail-routes";
 import { cryptoFirstPaintIndex, cryptoTabRowCount } from "@/lib/crypto-official-list";
 import { ensureCryptoTab, loadPublicMarketIndex } from "@/lib/public-market-index";
+import type { PublicMarketIndex } from "@/lib/public-market-types";
 import { publicPageMetadata } from "@/lib/reviewed-book";
 import { snapshotMetaOther } from "@/lib/crypto-snapshot";
 import { dexscreenerPublicDisplay, dexPoweredByLine } from "@/lib/dexscreener-display";
@@ -91,10 +92,19 @@ async function MarketsReady({
   // b54 REG-1: the snapshot fill is bounded too, so the first byte stays under 2 s.
   const bounded = built ? await withDeadline(ensureCryptoTab(built), 400, built) : null;
   // Crypto tab only: a timed-out build with no rows must not paint an empty body.
-  // The snapshot fill is the kept official list. Other tabs keep the 400 ms bound.
+  // The second read is capped at 1.5 s (the 400 ms bound plus this stays under 2 s).
+  // On that deadline the bounded index is what renders. Other tabs keep the 400 ms bound.
+  const CRYPTO_SNAPSHOT_PAINT_MS = 1_500;
   const index =
     tab === "CRYPTO" && cryptoTabRowCount(bounded) === 0
-      ? cryptoFirstPaintIndex(bounded, await ensureCryptoTab(built ?? { tabs: [], priceRowCount: 0 }))
+      ? cryptoFirstPaintIndex(
+          bounded,
+          await withDeadline<PublicMarketIndex | null>(
+            ensureCryptoTab(built ?? { tabs: [], priceRowCount: 0 }),
+            CRYPTO_SNAPSHOT_PAINT_MS,
+            bounded,
+          ),
+        )
       : bounded;
   if (!index) return <MarketsTimeout />;
   // The index build itself timed out and the snapshot had no rows: same timeout as before.

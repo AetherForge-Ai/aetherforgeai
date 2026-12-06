@@ -131,6 +131,7 @@ function cryptoRowsFromCoins(coins: CryptoTabCoin[], quotedAt: string): PublicPr
     change: formatSignedPercent(coin.change24h),
     href: `/markets/crypto/${encodeURIComponent(publicCoinSlug(coin.id))}`,
     usd: coin.price,
+    marketCap: coin.marketCap > 0 ? coin.marketCap : null,
     changePct: coin.change24h,
     quoteId: publicCoinSlug(coin.id),
     source: shownSource(coin.source, "coingecko"),
