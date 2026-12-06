@@ -8,7 +8,7 @@ import { currencyForTicker } from "@/lib/currency";
 import { getFxSnapshot } from "@/lib/fx";
 import { mergeFreshQuantities } from "@/lib/holding-snapshot";
 import { fetchCryptoQuotes, fetchLiveQuotes, isLiveDataConfigured, type LiveQuote } from "@/lib/market-data";
-import { isContaminatedEquityPrint, quoteRouteForHolding } from "@/lib/metal-valuation";
+import { isContaminatedEquityPrint, quotedMetalNzd, quoteRouteForHolding } from "@/lib/metal-valuation";
 import { getMetalsSpot } from "@/lib/metals";
 import {
   buildPortfolioSnapshot,
@@ -136,10 +136,10 @@ export async function GET(req: Request) {
       let source = STORED_HOLDING_PRICE;
       let asOf = row.updatedAt ? String(row.updatedAt) : null;
       if (route === "bullion") {
-        const liveOz = spot?.live ? (silver ? spot.silver.nzdPerOz : spot.gold.nzdPerOz) : 0;
+        const liveOz = quotedMetalNzd(spot?.live ? (silver ? spot.silver.nzdPerOz : spot.gold.nzdPerOz) : null);
         source = spotSource;
         asOf = spot?.quotedAt || asOf;
-        if (liveOz > 0) price = liveOz;
+        if (liveOz != null) price = liveOz;
         else {
           reason = "Spot feed did not return a price for this metal.";
         }
@@ -188,7 +188,7 @@ export async function GET(req: Request) {
       const ounces = Number(row.ounces) || 0;
       const cost = Number(row.purchase_price_per_oz) || 0;
       const live = Boolean(spot?.live);
-      const mark = live ? (silver ? spot?.silver.nzdPerOz : spot?.gold.nzdPerOz) : null;
+      const mark = quotedMetalNzd(live ? (silver ? spot?.silver.nzdPerOz : spot?.gold.nzdPerOz) : null);
       return {
         id: String(row._id || ticker),
         ticker,
@@ -198,8 +198,8 @@ export async function GET(req: Request) {
         costPrice: cost,
         currency: "NZD",
         fxAtCost: 1,
-        markPrice: mark != null && mark > 0 ? mark : null,
-        markReason: mark != null && mark > 0 ? null : "Spot feed did not return a price for this metal.",
+        markPrice: mark,
+        markReason: mark != null ? null : "Spot feed did not return a price for this metal.",
         source: silver ? "Silver spot feed" : "Gold spot feed",
         asOf: spot?.quotedAt || null,
       };

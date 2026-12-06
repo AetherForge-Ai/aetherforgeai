@@ -20,7 +20,7 @@ import { turnProgressLabel } from "@/lib/headmaster-trust";
 import { useRecoverableTurn } from "@/lib/use-recoverable-turn";
 import { cn } from "@/lib/utils";
 import { BOT_HEADMASTER_AVATAR } from "@/assets/files";
-import { bullionNzdPerOz, isBullionHolding } from "@/lib/metal-valuation";
+import { bullionNzdPerOz, deskMarkedNzd, isBullionHolding } from "@/lib/metal-valuation";
 import { aucklandDateISO } from "@/lib/fill-integrity";
 import { coachRequestsTotalum } from "@/lib/entitlements";
 import { ASSISTANT_QUOTA_EVENT, AssistantQueryCounter } from "@/components/chat/AssistantQueryCounter";
@@ -316,6 +316,7 @@ export function PortfolioCoachChat({
             metals?: {
               metal?: string;
               ounces?: number;
+              purchase_price_per_oz?: number;
               value_nzd?: number;
               current_value_nzd?: number;
             }[];
@@ -364,9 +365,10 @@ export function PortfolioCoachChat({
             const oz = Number(m.ounces || 0);
             const metal = (m.metal || "").toLowerCase();
             const px = metal.includes("silver")
-              ? Number(spot?.silverNZD || spot?.silver?.nzdPerOz || 0)
-              : Number(spot?.goldNZD || spot?.gold?.nzdPerOz || 0);
-            metalsVal += oz * px;
+              ? spot?.silverNZD || spot?.silver?.nzdPerOz
+              : spot?.goldNZD || spot?.gold?.nzdPerOz;
+            const marked = deskMarkedNzd(oz, px, m.purchase_price_per_oz);
+            if (marked != null) metalsVal += marked;
           }
         }
 

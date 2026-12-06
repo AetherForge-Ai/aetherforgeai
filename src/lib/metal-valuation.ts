@@ -302,6 +302,43 @@ export function heldMetalRows(
   });
 }
 
+/**
+ * NZ$/oz from a metals quote. Zero is "no sourced rate", not a price of nothing.
+ * Callers that need a number for a form or a total use null and show unknown.
+ */
+export function quotedMetalNzd(nzdPerOz: number | null | undefined): number | null {
+  const px = Number(nzdPerOz);
+  return Number.isFinite(px) && px > 0 ? px : null;
+}
+
+/**
+ * Today's NZ$ for a desk or ledger lot at the sourced spot.
+ * A missing rate returns null so the row is unknown, never ounces × 0.
+ */
+export function deskTodayNzd(ounces: number, nzdPerOz: number | null | undefined): number | null {
+  const oz = Number(ounces);
+  const px = quotedMetalNzd(nzdPerOz);
+  if (!(oz > 0) || !Number.isFinite(oz) || px == null) return null;
+  return oz * px;
+}
+
+/**
+ * Wealth mark for a precious-metal desk lot.
+ * Live NZ$/oz wins. Otherwise the price paid. Null when neither is a price,
+ * so a missing FX rate is left out of totalValueNZD instead of counted as NZ$0.
+ */
+export function deskMarkedNzd(
+  ounces: number,
+  nzdPerOz: number | null | undefined,
+  purchasePerOz: number | null | undefined,
+): number | null {
+  const oz = Number(ounces);
+  if (!(oz > 0) || !Number.isFinite(oz)) return null;
+  const mark = lastGoodUnitPrice(nzdPerOz, null, purchasePerOz);
+  if (!(mark > 0)) return null;
+  return oz * mark;
+}
+
 /** Live print, then the stored mark, then the purchase price. Zero is not a price. */
 export function lastGoodUnitPrice(live?: number | null, stored?: number | null, purchase?: number | null): number {
   const first = Number(live);

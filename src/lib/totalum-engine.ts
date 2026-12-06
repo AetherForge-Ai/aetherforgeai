@@ -24,7 +24,7 @@ import {
   BASELINE_FX_TO_NZD,
   type FxRatesToNZD,
 } from "@/lib/currency";
-import { bullionNzdPerOz, isBullionHolding } from "@/lib/metal-valuation";
+import { bullionNzdPerOz, deskMarkedNzd, isBullionHolding } from "@/lib/metal-valuation";
 import { buildAllocationPlan, type AllocationPlan, type IllustrativeAction } from "@/lib/headmaster-trust";
 import { sleeveFillNotes, type SleevePickSource } from "@/lib/sleeve-fill";
 
@@ -380,10 +380,14 @@ export function buildSynthesis(input: SynthesisInput): TotalumSynthesis {
   });
 
   // Precious metals — value on today's spot, cost from the stored purchase price.
+  // A zero NZ$/oz means no sourced rate. Use the price paid, the same way ledger
+  // bullion lots do, and leave the lot out when there is no last-good mark.
   metals.forEach((m) => {
     const ounces = Number(m.ounces) || 0;
     const nzdPerOz = m.metal === "gold" ? spot.gold.nzdPerOz : spot.silver.nzdPerOz;
-    const valueNZD = ounces * nzdPerOz;
+    const marked = deskMarkedNzd(ounces, nzdPerOz, m.purchase_price_per_oz);
+    if (marked == null) return;
+    const valueNZD = marked;
     const costNZD = ounces * (Number(m.purchase_price_per_oz) || 0);
     positions.push({
       key: `met_${m._id}`,

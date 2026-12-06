@@ -9,6 +9,7 @@ import { evaluateCryptoAlert } from "@/lib/crypto-live";
 import { alertTickerKey, alertVisibleInBook, inferAlertAssetType, type DeskHolding } from "@/lib/alert-desk";
 import { CRYPTO_DIRECTORY } from "@/lib/crypto-directory";
 import { getMetalsSpot } from "@/lib/metals";
+import { quotedMetalNzd } from "@/lib/metal-valuation";
 import { isWatchRow } from "@/lib/watch-alerts";
 
 const createSchema = z.object({
@@ -154,7 +155,7 @@ export async function GET() {
       let currentPrice = 0;
       if (assetType === "metal") {
         const key = ticker === "SILVER" ? "silver" : "gold";
-        currentPrice = metalSpot?.[key]?.nzdPerOz || 0;
+        currentPrice = quotedMetalNzd(metalSpot?.[key]?.nzdPerOz) ?? 0;
       } else {
         const liveHit = assetType === "crypto" ? liveCrypto.quotes[ticker] : liveEquity[ticker];
         currentPrice =

@@ -65,6 +65,18 @@ describe("HOME-METALS-FX-1: one FX snapshot for Gold and Silver", () => {
     expect(formatMoney(convertCurrency(GOLD_USD, "USD", "NZD", stale.ratesToNZD), "NZD")).toBe("NZ$6,337.90");
   });
 
+  it("converts NZ$ with the same 4dp rate the FX line shows", async () => {
+    const { nzdAtShownFx } = await load();
+    const raw = 1.85874;
+    const rates = { NZD: 1 as const, USD: raw, AUD: 1.09 };
+    expect(fxRateLine(rates)).toBe("1 USD = NZ$1.8587 · 1 AUD = NZ$1.0900");
+    expect(formatMoney(nzdAtShownFx(GOLD_USD, raw), "NZD")).toBe("NZ$7,054.05");
+    expect(formatMoney(nzdAtShownFx(SILVER_USD, raw), "NZD")).toBe("NZ$86.15");
+    expect(nzdAtShownFx(GOLD_USD, raw)).toBeCloseTo(GOLD_USD * 1.8587, 6);
+    expect(nzdAtShownFx(SILVER_USD, raw)).toBeCloseTo(SILVER_USD * 1.8587, 6);
+    expect(nzdAtShownFx(GOLD_USD, null)).toBe(0);
+  });
+
   it("does not pair a stale cached FX fetch with fresh USD once Last OK is newer", async () => {
     const fx = wire();
     const { getFxSnapshot, getFxLastOkSnapshot, getMetalsSpot } = await load();
@@ -172,10 +184,16 @@ describe("HOME-METALS-FX-1: one FX snapshot for Gold and Silver", () => {
   it("the home cards do not print a zero or baseline NZ$ figure", () => {
     const home = readFileSync("src/components/home/HomeMetalsPrices.tsx", "utf8");
     const tape = readFileSync("src/components/MarketTicker.tsx", "utf8");
+    const desk = readFileSync("src/components/dashboard/PreciousMetals.tsx", "utf8");
+    const quote = readFileSync("src/app/api/tickers/quote/route.ts", "utf8");
     expect(home).toContain("row.nzdPerOz > 0");
     expect(home).toContain("NZ$ —");
     expect(tape).toContain("it.s.nzdPerOz > 0");
     expect(tape).toContain("NZ$ —");
+    expect(desk).toContain("deskTodayNzd");
+    expect(desk).toContain("totals.value != null");
+    expect(desk).not.toContain("h.ounces * spotFor");
+    expect(quote).toContain("quotedMetalNzd");
   });
 });
 

@@ -5,6 +5,7 @@ import { closeLabelFor, equitySessionOpen, equityVenue, equityVenueForSymbol } f
 import type { Exchange } from "@/lib/market-intel";
 import { fetchCryptoQuotes } from "@/lib/market-data";
 import { getMetalsSpot } from "@/lib/metals";
+import { quotedMetalNzd } from "@/lib/metal-valuation";
 import { CANONICAL_CRYPTO_IDS } from "@/lib/crypto-ids";
 import { lookupCryptoId } from "@/lib/crypto-id-registry";
 import { quoteCoinId } from "@/lib/crypto-listed-match";
@@ -46,7 +47,7 @@ export async function GET(req: Request) {
     if (type === "metal") {
       const spot = await getMetalsSpot();
       const key = symbol === "GOLD" ? "gold" : symbol === "SILVER" ? "silver" : null;
-      const price = key ? spot[key].nzdPerOz : null;
+      const price = key ? quotedMetalNzd(spot[key].nzdPerOz) : null;
       console.log(`[api/tickers/quote] (metal) ${symbol} → ${price ? `NZ$${price.toFixed(2)}/oz` : "no quote"}`);
       return NextResponse.json({
         ok: true,

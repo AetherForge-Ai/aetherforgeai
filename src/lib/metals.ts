@@ -12,7 +12,7 @@
  */
 
 import { getFxLastOkSnapshot, type FxSnapshot } from "./fx";
-import { convertCurrency } from "./currency";
+import { roundFxRate } from "./currency";
 
 export type MetalKey = "gold" | "silver";
 
@@ -68,6 +68,17 @@ export function sourcedNzdPerUsd(fx: FxSnapshot | null | undefined): number | nu
   return rate > 0 && Number.isFinite(rate) ? rate : null;
 }
 
+/**
+ * USD/oz → NZ$/oz at the rate the FX line prints (4 decimal places).
+ * A missing rate returns 0, which callers treat as unknown, not as a price.
+ */
+export function nzdAtShownFx(usdPerOz: number, nzdPerUsd: number | null): number {
+  if (nzdPerUsd == null || !(usdPerOz > 0) || !Number.isFinite(usdPerOz)) return 0;
+  const shown = roundFxRate(nzdPerUsd);
+  if (!(shown > 0) || !Number.isFinite(shown)) return 0;
+  return usdPerOz * shown;
+}
+
 /** Fetch one metal's USD/oz spot from the keyless gold-api.com endpoint. */
 async function fetchMetalUsd(metal: MetalKey): Promise<{ price: number; updatedAt: string | null }> {
   const res = await fetch(`https://api.gold-api.com/price/${SYMBOL[metal]}`, {
@@ -86,8 +97,9 @@ async function fetchMetalUsd(metal: MetalKey): Promise<{ price: number; updatedA
  * Resolve current gold + silver spot (live if possible, cached, baseline USD
  * on feed failure). Never throws. NZ$ always uses the current Last OK FX
  * snapshot — the same one the home FX line and /status show. A cached USD
- * quote is reused, but its NZ$ is recomputed when that rate changes. With no
- * sourced rate the NZ$ figure is 0 so the card does not print the baseline table.
+ * quote is reused, but its NZ$ is recomputed when that rate changes. The
+ * multiplier is the same 4-decimal rate the FX line shows. With no sourced
+ * rate the NZ$ figure is 0 so the card does not print the baseline table.
  */
 export async function getMetalsSpot(nowMs?: number): Promise<MetalsSpot> {
   const t = nowMs ?? Date.now();
@@ -118,7 +130,7 @@ export async function getMetalsSpot(nowMs?: number): Promise<MetalsSpot> {
     }
   }
 
-  const toNzd = (usd: number) => (fxUsd == null ? 0 : convertCurrency(usd, "USD", "NZD", fx.ratesToNZD));
+  const toNzd = (usd: number) => nzdAtShownFx(usd, fxUsd);
   const snapshot: MetalsSpot = {
     gold: { usdPerOz: goldUsd, nzdPerOz: toNzd(goldUsd) },
     silver: { usdPerOz: silverUsd, nzdPerOz: toNzd(silverUsd) },

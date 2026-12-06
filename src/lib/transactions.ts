@@ -26,6 +26,7 @@ import { fetchLivePrice, isLiveDataConfigured } from "@/lib/market-data";
 import { confirmCryptoQuote, priceFromSnapshot } from "@/lib/crypto-board-store";
 import { confirmMapKey, confirmOnce, withIdempotencyNote } from "@/lib/confirm-once";
 import { getMetalsSpot } from "@/lib/metals";
+import { quotedMetalNzd } from "@/lib/metal-valuation";
 import {
   checkFillSanity,
   aucklandDateISO,
@@ -982,7 +983,7 @@ async function applyTransactionUnlocked(
         const key = metalKeyForTicker(ticker);
         if (!key) return null;
         const spot = await getMetalsSpot();
-        return spot[key]?.nzdPerOz ?? null;
+        return quotedMetalNzd(spot[key]?.nzdPerOz);
       }
       if (isLiveDataConfigured()) return (await fetchLivePrice(ticker)) || null;
       return null;

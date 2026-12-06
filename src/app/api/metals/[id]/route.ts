@@ -4,6 +4,7 @@ import { z } from "zod";
 import { getTradeSessionUser } from "@/lib/session";
 import { totalumSdk } from "@/lib/totalum";
 import { getMetalsSpot, type MetalKey } from "@/lib/metals";
+import { quotedMetalNzd } from "@/lib/metal-valuation";
 import { archiveClosedPositionAlerts, recordMetalTrade } from "@/lib/transactions";
 import { TRADE_CONFIRM_REQUIRED } from "@/lib/trade-confirm";
 
@@ -119,7 +120,7 @@ export async function DELETE(req: Request, ctx: { params: Promise<{ id: string }
       pricedByCaller = true;
     } else {
       const spot = await getMetalsSpot();
-      priceNZD = spot[metal]?.nzdPerOz || 0;
+      priceNZD = quotedMetalNzd(spot[metal]?.nzdPerOz) ?? 0;
       if (!(priceNZD > 0)) {
         return NextResponse.json({ ok: false, error: "Could not resolve live spot price" }, { status: 502 });
       }
