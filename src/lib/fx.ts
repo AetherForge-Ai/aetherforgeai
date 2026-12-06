@@ -25,9 +25,41 @@ export interface FxSnapshot {
 // One-hour in-memory cache. FX moves slowly enough that hourly is plenty and
 // keeps us well within any free-tier limits.
 const TTL_MS = 60 * 60 * 1000;
-let cache: { snapshot: FxSnapshot; fetchedAtMs: number; nextUpdateMs?: number | null } | null = null;
+type FxMemory = { snapshot: FxSnapshot; fetchedAtMs: number; nextUpdateMs?: number | null };
+let cache: FxMemory | null = null;
+/** Last successful sourced snapshot. Never replaced by the baseline table or an older provider time. */
+let lastOk: FxMemory | null = null;
 /** FX P2 (b58): after the provider's announced next daily update, a cached rate is refetched straight away. */
 export const FX_NEXT_UPDATE_GRACE_MS = 5 * 60 * 1000;
+/** Cold SSR isolates share the last sourced snapshot through the colo Cache API. */
+const FX_LAST_OK_URL = "https://af-internal.invalid/fx-last-ok";
+const FX_COLO_READ_MS = 250;
+
+/** Provider time of a sourced snapshot. Unsourced (baseline) and missing times are NaN. */
+export function fxAsOfMs(snapshot: { sourced?: boolean; asOf?: string | null } | null | undefined): number {
+  if (!snapshot?.sourced || !snapshot.asOf) return Number.NaN;
+  const ms = Date.parse(snapshot.asOf);
+  return Number.isFinite(ms) ? ms : Number.NaN;
+}
+
+/**
+ * One FX snapshot for a render. A fetched body with an older provider time is
+ * the stale platform cache and loses. The baseline table is unsourced and
+ * never beats Last OK. No sourced snapshot is null.
+ */
+export function preferFxLastOk<T extends { sourced?: boolean; asOf?: string | null }>(
+  fetched: T | null | undefined,
+  previous: T | null | undefined,
+): T | null {
+  const fetchedMs = fxAsOfMs(fetched);
+  const previousMs = fxAsOfMs(previous);
+  const fetchedOk = Number.isFinite(fetchedMs);
+  const previousOk = Number.isFinite(previousMs);
+  if (fetchedOk && previousOk) return fetchedMs >= previousMs ? fetched! : previous!;
+  if (fetchedOk) return fetched!;
+  if (previousOk) return previous!;
+  return null;
+}
 
 /** True when a cached FX snapshot should still be served. */
 export function fxCacheFresh(
@@ -127,9 +159,89 @@ export async function historicalNzdPerUnit(
   }
 }
 
+type FxEdgeCache = {
+  match(key: string): Promise<Response | undefined>;
+  put(key: string, res: Response): Promise<void>;
+};
+
+function fxEdgeCache(): FxEdgeCache | null {
+  try {
+    const caches = (globalThis as { caches?: { default?: FxEdgeCache } }).caches;
+    return caches?.default ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function withTimeout<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(undefined), ms);
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(undefined);
+      },
+    );
+  });
+}
+
+function asFxMemory(value: unknown): FxMemory | null {
+  if (!value || typeof value !== "object") return null;
+  const entry = value as FxMemory;
+  const usd = Number(entry.snapshot?.ratesToNZD?.USD);
+  if (!entry.snapshot || !(usd > 0) || !(entry.fetchedAtMs > 0) || !Number.isFinite(fxAsOfMs(entry.snapshot))) return null;
+  return { snapshot: entry.snapshot, fetchedAtMs: entry.fetchedAtMs, nextUpdateMs: entry.nextUpdateMs ?? null };
+}
+
+/** Last sourced snapshot written by any isolate in this colo. Null when the Cache API is absent. */
+async function readColoLastOk(): Promise<FxMemory | null> {
+  const edge = fxEdgeCache();
+  if (!edge) return null;
+  try {
+    const hit = await withTimeout(edge.match(FX_LAST_OK_URL), FX_COLO_READ_MS);
+    if (!hit) return null;
+    return asFxMemory(await withTimeout(hit.json(), FX_COLO_READ_MS));
+  } catch {
+    return null;
+  }
+}
+
+let coloWrite: Promise<void> = Promise.resolve();
+
+function publishLastOk(entry: FxMemory) {
+  const edge = fxEdgeCache();
+  if (!edge) return;
+  coloWrite = coloWrite
+    .then(async () => {
+      const current = await readColoLastOk();
+      if (preferFxLastOk(entry.snapshot, current?.snapshot) !== entry.snapshot) return;
+      await edge.put(
+        FX_LAST_OK_URL,
+        new Response(JSON.stringify(entry), { headers: { "Cache-Control": "max-age=86400" } }),
+      );
+    })
+    .catch(() => undefined);
+}
+
+/** Keep Last OK only when this snapshot's provider time is current. */
+async function rememberSourced(snapshot: FxSnapshot, fetchedAtMs: number, nextUpdateMs: number | null) {
+  if (!Number.isFinite(fxAsOfMs(snapshot))) return;
+  if (!lastOk) lastOk = await readColoLastOk();
+  const entry: FxMemory = { snapshot, fetchedAtMs, nextUpdateMs };
+  if (preferFxLastOk(snapshot, lastOk?.snapshot) !== snapshot) return;
+  lastOk = entry;
+  publishLastOk(entry);
+}
+
 /**
  * Resolve FX rates (live if possible, cached, baseline on failure).
- * Never throws — always returns a usable snapshot.
+ * Never throws — always returns a usable snapshot. A failed fetch still
+ * returns the baseline table so a booking can refuse it. Display paths
+ * use getFxLastOkSnapshot, which will not pair that table with a price.
  */
 export async function getFxSnapshot(nowMs?: number): Promise<FxSnapshot> {
   const t = nowMs ?? Date.now();
@@ -150,6 +262,7 @@ export async function getFxSnapshot(nowMs?: number): Promise<FxSnapshot> {
       fetchedAt: new Date(t).toISOString(),
     };
     cache = { snapshot, fetchedAtMs: t, nextUpdateMs: fetched.nextUpdateMs };
+    await rememberSourced(snapshot, t, fetched.nextUpdateMs);
     console.log("[fx] Live FX rates resolved:", fetched.rates);
     return snapshot;
   } catch (err) {
@@ -164,4 +277,28 @@ export async function getFxSnapshot(nowMs?: number): Promise<FxSnapshot> {
     cache = { snapshot, fetchedAtMs: t };
     return snapshot;
   }
+}
+
+/**
+ * The rate the home FX line and /status show. A fresh Last OK is returned
+ * before a platform-cached or failed fetch, so a cold SSR isolate does not
+ * convert prices with a stale cache or the baseline table.
+ */
+export async function getFxLastOkSnapshot(nowMs?: number): Promise<FxSnapshot> {
+  const t = nowMs ?? Date.now();
+  if (!lastOk) lastOk = await readColoLastOk();
+  if (lastOk && fxCacheFresh(lastOk, t)) return lastOk.snapshot;
+  const fetched = await getFxSnapshot(t);
+  return preferFxLastOk(fetched, lastOk?.snapshot) ?? fetched;
+}
+
+/** Drops this isolate's FX memory. The colo copy is left in place. */
+export function resetFxForTests(opts?: { keepLastOk?: boolean }) {
+  cache = null;
+  if (!opts?.keepLastOk) lastOk = null;
+}
+
+/** Resolves after the colo Last OK write started by the last successful fetch. */
+export function flushFxLastOkWritesForTests(): Promise<void> {
+  return coloWrite;
 }

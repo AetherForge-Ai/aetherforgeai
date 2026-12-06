@@ -2,7 +2,7 @@ import { keepAlive } from "@/lib/keep-alive.server";
 import { attemptLabel, attemptIsGuard, cryptoFeedKilled, readCryptoAttempt, readSharedCryptoAttempt, type CryptoAttempt } from "@/lib/crypto-attempts";
 import "server-only";
 
-import { getFxSnapshot } from "@/lib/fx";
+import { getFxLastOkSnapshot } from "@/lib/fx";
 import { getMetalsSpot } from "@/lib/metals";
 import { loadPublicTickerBounded } from "@/lib/public-ticker";
 import { FEED_FORCE_LABEL, FEED_FRESHNESS_WINDOWS } from "@/lib/feed-freshness-hook";
@@ -168,7 +168,7 @@ export async function loadStatusFeeds(now = Date.now()): Promise<StatusFeedRow[]
   // loading past the probe timeout; a late tape still supplies the NZX/ASX quote time (same request).
   const tapeLate = loadPublicTickerBounded(STATUS_TAPE_LATE_MS);
   const [fx, metals, tape] = await Promise.all([
-    within(getFxSnapshot()),
+    within(getFxLastOkSnapshot()),
     within(getMetalsSpot()),
     within(tapeLate, STATUS_PROBE_TIMEOUT_MS - 100),
   ]);
