@@ -8,12 +8,15 @@ import {
   HISTORY_UNAVAILABLE,
   boardToComparison,
   buildSessionBoard,
+  sessionTableText,
+  sessionTickerFromEquityQuotes,
   type ComparisonLine,
   type SessionBoardRow,
 } from "@/lib/daily-price-history";
 import { loadReportPredictions, readDailyPriceHistory } from "@/lib/daily-price-history.server";
 import { canReadTwelveData } from "@/lib/daily-price-twelve";
 import { EXCHANGES, type Exchange } from "@/lib/market-intel";
+import { tickerEquityQuotes } from "@/lib/public-ticker";
 import type { Metadata } from "next";
 
 export const dynamic = "force-dynamic";
@@ -48,10 +51,17 @@ export default async function DailyPricesPage() {
   const user = await withDeadline<AppUser | null | typeof SESSION_PENDING>(getCurrentUser(), MARKETS_SSR_DEADLINE_MS, SESSION_PENDING);
   if (user === SESSION_PENDING) return <MarketsAccountPending />;
   const feedReady = canReadTwelveData();
-  const history = feedReady ? await readDailyPriceHistory() : { ok: false as const, reason: HISTORY_UNAVAILABLE };
+  const [history, tape] = await Promise.all([
+    feedReady ? readDailyPriceHistory() : Promise.resolve({ ok: false as const, reason: HISTORY_UNAVAILABLE }),
+    withDeadline(tickerEquityQuotes(), MARKETS_SSR_DEADLINE_MS, [] as Awaited<ReturnType<typeof tickerEquityQuotes>>),
+  ]);
   const predictions = user && !user.identityConflict ? await loadReportPredictions(user._id) : [];
   const now = new Date();
-  const board = buildSessionBoard({ now, rows: history.ok ? history.rows : [] });
+  const board = buildSessionBoard({
+    now,
+    rows: history.ok ? history.rows : [],
+    ticker: sessionTickerFromEquityQuotes(tape),
+  });
   const comparison = boardToComparison(board, predictions);
   const account = shellUser(user);
 
@@ -66,7 +76,7 @@ export default async function DailyPricesPage() {
         <h1 className="mt-3 font-display text-2xl font-bold">Daily prices</h1>
         <p className="mt-2 max-w-3xl text-sm text-muted-foreground">
           Latest stored session close and change for the NZX 50, ASX 200, Dow Jones and Nasdaq, and the constituent
-          lists already used on AetherForge. A gap means that close was not stored.
+          lists already used on AetherForge. A date after the price is the previous close. A gap means that close was not stored.
         </p>
         {!history.ok ? (
           <p className="mt-4 rounded-2xl border border-border/70 bg-card/50 px-4 py-3 text-sm" role="status">
@@ -102,7 +112,7 @@ export default async function DailyPricesPage() {
 }
 
 function MarketTable({ market, rows }: { market: Exchange; rows: SessionBoardRow[] }) {
-  const session = rows[0]?.date;
+  const session = rows[0]?.sessionDate || rows[0]?.date;
   return (
     <section className="mt-8">
       <h2 className="font-display text-xl font-semibold">{marketLabel(market)}</h2>
@@ -115,20 +125,25 @@ function MarketTable({ market, rows }: { market: Exchange; rows: SessionBoardRow
               <th scope="col" className="px-3 py-2 font-medium">Symbol</th>
               <th scope="col" className="px-3 py-2 font-medium">Name</th>
               <th scope="col" className="px-3 py-2 font-medium">Close</th>
-              <th scope="col" className="px-3 py-2 font-medium">Change</th>
+              <th scope="col" className="px-3 py-2 font-medium">
+                <abbr title="Percent from the tape, or the stored price difference">Change (% or price difference)</abbr>
+              </th>
               <th scope="col" className="px-3 py-2 font-medium">Source</th>
             </tr>
           </thead>
           <tbody>
-            {rows.map((row) => (
-              <tr key={`${row.role}-${row.symbol}`} className="border-t border-border/60">
-                <th scope="row" className="px-3 py-2 font-medium">{row.symbol}</th>
-                <td className="px-3 py-2">{row.name}</td>
-                <td className="px-3 py-2">{cell(row.close)}</td>
-                <td className="px-3 py-2">{cell(row.change)}</td>
-                <td className="px-3 py-2">{row.source ?? "gap"}</td>
-              </tr>
-            ))}
+            {rows.map((row) => {
+              const text = sessionTableText(row);
+              return (
+                <tr key={`${row.role}-${row.symbol}`} className="border-t border-border/60">
+                  <th scope="row" className="px-3 py-2 font-medium">{row.symbol}</th>
+                  <td className="px-3 py-2">{row.name}</td>
+                  <td className="px-3 py-2">{text.close}</td>
+                  <td className="px-3 py-2">{text.change}</td>
+                  <td className="px-3 py-2">{text.source}</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
