@@ -35,6 +35,7 @@ import {
   stalePriceReason,
 } from "@/lib/crypto-market";
 import { coinDisplayName } from "@/lib/crypto-names";
+import { sortCoinsByMarketCap } from "@/lib/crypto-official-list";
 import { dexPrintedLabel } from "@/lib/market-freshness";
 import { formatDisplayClock, formatFxInput, formatUnitPrice, usdToNzd } from "@/lib/currency";
 import { cn } from "@/lib/utils";
@@ -140,7 +141,8 @@ interface DisplayRow {
 }
 
 function seedDisplayRows(rows: PublicPriceRow[], market: "Crypto" | "DEX"): DisplayRow[] {
-  return rows
+  const ordered = market === "Crypto" ? sortCoinsByMarketCap(rows) : rows;
+  return ordered
     .filter((row) => typeof row.usd === "number" && row.usd > 0)
     .map((row) => ({
       key: market === "DEX" ? dexRowKey({ network: row.blockchain || "", poolId: row.poolId, address: row.poolId }) : row.href || row.symbol,
@@ -154,7 +156,7 @@ function seedDisplayRows(rows: PublicPriceRow[], market: "Crypto" | "DEX"): Disp
       dayHigh: null,
       dayLow: null,
       volume: null,
-      marketCap: null,
+      marketCap: row.marketCap != null && row.marketCap > 0 ? row.marketCap : null,
       live: true,
       quoted: true,
       coinId: row.quoteId ? publicCoinSlug(row.quoteId) : undefined,
@@ -268,7 +270,7 @@ export function MarketsExplorer({
 }) {
   const seedCryptoTab = index?.tabs.find((row) => row.id === "CRYPTO");
   const seedDexTab = index?.tabs.find((row) => row.id === "DEX");
-  const seedCrypto = seedCryptoTab?.rows ?? [];
+  const seedCrypto = sortCoinsByMarketCap(seedCryptoTab?.rows ?? []);
   const seedDex = seedDexTab?.rows ?? [];
   const seedCryptoAsOf = seedCryptoTab?.asOf?.startsWith("Prices as at") ? seedCryptoTab.asOf : "";
   const seedDexAsOf = seedDexTab?.asOf?.startsWith("Prices as at") ? seedDexTab.asOf : "";
@@ -602,10 +604,7 @@ export function MarketsExplorer({
       if ((!crypto.coins.length && seedCrypto.length) || (seedCrypto.length > crypto.coins.length && seedCrypto.length > 0)) {
         all = seedDisplayRows(seedCrypto, "Crypto");
       } else {
-      const top = [...crypto.coins]
-        .filter((c) => coinHasLivePrice(c))
-        .sort((a, b) => (a.rank ?? 999999) - (b.rank ?? 999999))
-        .slice(0, CRYPTO_TOP_N);
+      const top = sortCoinsByMarketCap([...crypto.coins].filter((c) => coinHasLivePrice(c))).slice(0, CRYPTO_TOP_N);
       all = top.map((c) => ({
         key: c.id,
         ticker: stripLastGoodCell(c.symbol).toUpperCase(),

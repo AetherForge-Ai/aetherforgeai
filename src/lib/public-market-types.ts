@@ -12,6 +12,8 @@ export interface PublicPriceRow {
   href: string;
   /** Numeric USD price when this row is a crypto or DEX print. */
   usd?: number;
+  /** Market cap in USD when this row is a crypto print. The client seed sorts on it. */
+  marketCap?: number | null;
   changePct?: number;
   /** b6 H-2: numeric stock print so the seeded table keeps price, high and low. */
   value?: number;
