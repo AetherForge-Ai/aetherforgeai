@@ -256,8 +256,14 @@ function MetalsSpotBanner({ initial = null }: { initial?: MetalsSpotFeed | null 
             {it.s ? (
               <>
                 <span className="tnum text-[0.8rem] font-medium text-zinc-100">
-                  {formatMoney(it.s.nzdPerOz, "NZD")}
-                  <span className="text-muted-foreground">/oz</span>
+                  {it.s.nzdPerOz > 0 ? (
+                    <>
+                      {formatMoney(it.s.nzdPerOz, "NZD")}
+                      <span className="text-muted-foreground">/oz</span>
+                    </>
+                  ) : (
+                    <span className="text-muted-foreground">NZ$ —</span>
+                  )}
                 </span>
                 <span className="tnum text-[0.68rem] text-muted-foreground">
                   {formatMoney(it.s.usdPerOz, "USD")}

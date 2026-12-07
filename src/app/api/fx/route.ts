@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getFxSnapshot } from "@/lib/fx";
+import { getFxLastOkSnapshot } from "@/lib/fx";
 
 /**
  * GET /api/fx
@@ -9,7 +9,7 @@ import { getFxSnapshot } from "@/lib/fx";
  */
 export async function GET() {
   try {
-    const snapshot = await getFxSnapshot();
+    const snapshot = await getFxLastOkSnapshot();
     return NextResponse.json({ ok: true, data: snapshot });
   } catch (err) {
     console.error("[api/fx] Unexpected error resolving FX:", err);

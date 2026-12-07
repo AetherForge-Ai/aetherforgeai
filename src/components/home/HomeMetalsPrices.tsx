@@ -64,11 +64,13 @@ export function HomeMetalsPrices({ initial = null }: { initial?: MetalsSpot | nu
           <div key={key} className={`rounded-2xl border p-4 ${box}`}>
             <p className={`text-xs font-semibold uppercase tracking-wider ${tone}`}>{label}</p>
             <p className={`mt-1 font-display text-xl font-bold ${tone}`}>
-              {row ? (
+              {row && row.nzdPerOz > 0 ? (
                 <>
                   {formatMoney(row.nzdPerOz, "NZD")}
                   <span className="ml-1 text-sm font-medium text-muted-foreground">/oz</span>
                 </>
+              ) : row ? (
+                "NZ$ —"
               ) : (
                 status
               )}

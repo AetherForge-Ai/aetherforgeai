@@ -4,6 +4,8 @@ import {
   bullionMarkForHolding,
   bullionNzdPerOz,
   classWeightPct,
+  deskMarkedNzd,
+  deskTodayNzd,
   equityTickersForQuotes,
   isBullionHolding,
   isListedStockHolding,
@@ -12,6 +14,7 @@ import {
   markToMarketBullionNZD,
   netWorthNZD,
   quoteRouteForHolding,
+  quotedMetalNzd,
   resolveHoldingMarkPrice,
   heldMetalRows,
   visibleBullionLots,
@@ -325,6 +328,54 @@ describe("Headmaster synthesis metals allocation", () => {
     const metals = syn.classAllocation.find((c) => c.assetClass === "metals");
     expect(metals!.valueNZD).toBeCloseTo(markToMarketBullionNZD(OUNCES, SPOT_NZD_PER_OZ), 2);
     expect(metals!.weight).toBe(100);
+  });
+
+  it("does not value a desk lot at NZ$0 when the sourced NZ$/oz is missing", () => {
+    const ounces = 2;
+    expect(deskTodayNzd(ounces, 0)).toBeNull();
+    expect(deskTodayNzd(ounces, null)).toBeNull();
+    expect(deskMarkedNzd(ounces, 0, PURCHASE_NZD_PER_OZ)).toBeCloseTo(ounces * PURCHASE_NZD_PER_OZ, 2);
+    expect(deskMarkedNzd(ounces, 0, 0)).toBeNull();
+    expect(quotedMetalNzd(0)).toBeNull();
+    expect(quotedMetalNzd(SPOT_NZD_PER_OZ)).toBe(SPOT_NZD_PER_OZ);
+
+    const syn = buildSynthesis({
+      stocks: [],
+      metals: [
+        {
+          _id: "pm-stale-fx",
+          metal: "gold",
+          ounces,
+          purchase_price_per_oz: PURCHASE_NZD_PER_OZ,
+        },
+      ],
+      spot: {
+        gold: { nzdPerOz: 0, usdPerOz: 3795.15 },
+        silver: { nzdPerOz: 0, usdPerOz: 46.35 },
+        live: true,
+        asOf: "2026-12-07T18:15:20.000Z",
+      },
+      cashBalanceNZD: 1000,
+    });
+    const gold = syn.positions.find((p) => p.key === "met_pm-stale-fx");
+    expect(gold?.valueNZD).toBeCloseTo(ounces * PURCHASE_NZD_PER_OZ, 2);
+    expect(gold?.valueNZD).not.toBe(0);
+    expect(syn.totalValueNZD).toBeCloseTo(1000 + ounces * PURCHASE_NZD_PER_OZ, 2);
+    expect(syn.totalGainNZD).toBeCloseTo(0, 2);
+
+    const empty = buildSynthesis({
+      stocks: [],
+      metals: [{ _id: "pm-none", metal: "silver", ounces: 3, purchase_price_per_oz: 0 }],
+      spot: {
+        gold: { nzdPerOz: 0, usdPerOz: 3795.15 },
+        silver: { nzdPerOz: 0, usdPerOz: 46.35 },
+        live: true,
+        asOf: "2026-12-07T18:15:20.000Z",
+      },
+      cashBalanceNZD: 250,
+    });
+    expect(empty.positions.find((p) => p.key === "met_pm-none")).toBeUndefined();
+    expect(empty.totalValueNZD).toBe(250);
   });
 });
 

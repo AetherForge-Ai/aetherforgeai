@@ -19,7 +19,7 @@ import { buildTradePreview, type TradePreview } from "@/lib/trade-preview";
 import { bumpHoldingsGeneration } from "@/lib/holdings-generation";
 import { useTradeReviewGate } from "@/lib/trade-review-gate";
 import { TradeReview } from "@/components/dashboard/TradeReview";
-import { heldMetalRows, visibleBullionLots, type MetalSpotPerOz } from "@/lib/metal-valuation";
+import { deskTodayNzd, heldMetalRows, visibleBullionLots, type MetalSpotPerOz } from "@/lib/metal-valuation";
 import { METAL_SPOT_DOWN, shownMetalSpot } from "@/lib/metal-spot-display";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -228,14 +228,20 @@ export function PreciousMetals({
   const totals = useMemo(() => {
     let value = 0;
     let cost = 0;
+    let todayKnown = true;
     for (const h of metals) {
-      value += h.ounces * spotFor(h.metal);
       cost += h.ounces * h.purchase_price_per_oz;
+      const today = deskTodayNzd(h.ounces, spotFor(h.metal));
+      if (today == null) todayKnown = false;
+      else value += today;
     }
     for (const lot of ledgerRows) {
-      value += lot.marketValueNZD;
       cost += lot.ounces * lot.purchasePerOz;
+      const today = deskTodayNzd(lot.ounces, spotFor(lot.metal));
+      if (today == null) todayKnown = false;
+      else value += lot.marketValueNZD;
     }
+    if (!todayKnown) return { value: null as number | null, cost: roundMoney(cost), gain: null as number | null, gainPct: 0 };
     const gain = roundMoney(value - cost);
     const gainPct = cost > 0 ? (gain / cost) * 100 : 0;
     return { value: roundMoney(value), cost: roundMoney(cost), gain, gainPct };
@@ -482,22 +488,25 @@ export function PreciousMetals({
                 </tr>
               </thead>
               <tbody>
-                {held.map((row) => (
+                {held.map((row) => {
+                  const shown = shownMetalSpot(spotLive, effectiveSpot?.[row.metal]?.nzdPerOz);
+                  return (
                   <tr key={row.metal} className="border-b border-border/40 last:border-0">
                     <td className="py-3 pr-3 font-semibold">{METAL_META[row.metal].label}</td>
                     <td className="tnum px-3 py-3 text-right">
                       Held: {row.ounces.toLocaleString("en-NZ", { maximumFractionDigits: 4 })} oz
                     </td>
-                    <td className="tnum px-3 py-3 text-right" title={spotLive ? undefined : METAL_SPOT_DOWN}>
-                      {spotLive ? formatMoney(row.pricePerOz, "NZD") : "—"}
-                      {spotLive ? null : <span className="mt-0.5 block text-xs font-normal text-muted-foreground">{METAL_SPOT_DOWN}</span>}
+                    <td className="tnum px-3 py-3 text-right" title={shown.reason || undefined}>
+                      {shown.live ? formatMoney(row.pricePerOz, "NZD") : "—"}
+                      {shown.live ? null : <span className="mt-0.5 block text-xs font-normal text-muted-foreground">{METAL_SPOT_DOWN}</span>}
                     </td>
-                    <td className="tnum py-3 pl-3 text-right font-medium" title={spotLive ? undefined : METAL_SPOT_DOWN}>
-                      {spotLive ? formatNzd(row.valueNzd) : "—"}
-                      {spotLive ? null : <span className="sr-only"> {METAL_SPOT_DOWN}</span>}
+                    <td className="tnum py-3 pl-3 text-right font-medium" title={shown.reason || undefined}>
+                      {shown.live ? formatNzd(row.valueNzd) : "—"}
+                      {shown.live ? null : <span className="sr-only"> {METAL_SPOT_DOWN}</span>}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -956,12 +965,12 @@ export function PreciousMetals({
                         <BadgeCheck className="size-4 text-[var(--gold)]" /> Metals total
                       </span>
                     </td>
-                    <td className="tnum px-3 py-3.5 text-right font-display text-base font-bold" title={spotLive ? undefined : METAL_SPOT_DOWN}>
-                      {spotLive ? formatMoney(totals.value, "NZD") : "—"}
-                      {spotLive ? null : <span className="sr-only"> {METAL_SPOT_DOWN}</span>}
+                    <td className="tnum px-3 py-3.5 text-right font-display text-base font-bold" title={totals.value != null ? undefined : METAL_SPOT_DOWN}>
+                      {totals.value != null ? formatMoney(totals.value, "NZD") : "—"}
+                      {totals.value != null ? null : <span className="sr-only"> {METAL_SPOT_DOWN}</span>}
                     </td>
-                    <td className="px-3 py-3.5 text-right" title={spotLive ? undefined : METAL_SPOT_DOWN}>
-                      {spotLive ? (
+                    <td className="px-3 py-3.5 text-right" title={totals.gain != null ? undefined : METAL_SPOT_DOWN}>
+                      {totals.gain != null ? (
                         <span className={cn("tnum font-bold", totals.gain >= 0 ? "text-gain" : "text-rose-600")}>
                           {totals.gain >= 0 ? (
                             <TrendingUp className="mr-1 inline size-3.5" />
