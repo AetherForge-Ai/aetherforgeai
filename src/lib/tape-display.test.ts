@@ -43,6 +43,7 @@ describe("H8 tape currency and coin names", () => {
     expect(read("src/lib/crypto-coingecko.ts")).toContain("coinDisplayName");
     expect(read("src/lib/crypto-yahoo.ts")).toContain("coinDisplayName");
     expect(read("src/components/dashboard/MarketsExplorer.tsx")).toContain("Show NZ$");
-    expect(read("src/components/dashboard/MarketsExplorer.tsx")).toContain("formatFxInput");
+    expect(read("src/components/dashboard/MarketsExplorer.tsx")).toContain("cryptoNzdFxLine");
+    expect(read("src/lib/crypto-fx-line.ts")).toContain("formatFxInput");
   });
 });

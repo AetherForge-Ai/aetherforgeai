@@ -13,6 +13,8 @@ import type { PublicMarketIndex } from "@/lib/public-market-types";
 import { publicPageMetadata } from "@/lib/reviewed-book";
 import { snapshotMetaOther } from "@/lib/crypto-snapshot";
 import { dexscreenerPublicDisplay, dexPoweredByLine } from "@/lib/dexscreener-display";
+import { cryptoFxSeed, type CryptoFxSeed } from "@/lib/crypto-fx-line";
+import { getFxLastOkSnapshot } from "@/lib/fx";
 
 export const dynamic = "force-dynamic";
 
@@ -81,9 +83,17 @@ async function MarketsReady({
 }) {
   // b37 REG-1: /markets once gave no first byte for 30 s. The session lookup and the index build run in
   // parallel, each with a hard deadline; a slow session read renders the public view instead of hanging.
+  // CRYPTO-FX-1: the crypto NZ$ line uses the same Last OK snapshot as the home FX line, in parallel
+  // with the index, so first paint does not wait on a second client fetch.
+  const tabPromise = searchParams.then((p) => parseMarketsTab(p.tab));
+  const fxPromise: Promise<CryptoFxSeed | undefined> = tabPromise.then((next) =>
+    next === "CRYPTO"
+      ? withDeadline(getFxLastOkSnapshot().then((snap) => cryptoFxSeed(snap)), MARKETS_SSR_DEADLINE_MS, null)
+      : Promise.resolve(undefined),
+  );
   const [user, tab, built] = await Promise.all([
     withDeadline<Awaited<ReturnType<typeof getCurrentUser>> | typeof SESSION_PENDING>(getCurrentUser(), MARKETS_SSR_DEADLINE_MS, SESSION_PENDING),
-    searchParams.then((p) => parseMarketsTab(p.tab)),
+    tabPromise,
     withDeadline(loadPublicMarketIndex(), MARKETS_SSR_DEADLINE_MS + 3_000, null),
   ]);
   // b38 (Chief ruling 4): a slow session is never shown as signed out.
@@ -110,12 +120,14 @@ async function MarketsReady({
   // The index build itself timed out and the snapshot had no rows: same timeout as before.
   if (tab === "CRYPTO" && !bounded && cryptoTabRowCount(index) === 0) return <MarketsTimeout />;
 
+  const initialFx = await fxPromise;
+
   if (!user) {
-    return <MarketsPageContent preview initialTab={tab} index={index} dexCredit={dexPoweredByLine()} />;
+    return <MarketsPageContent preview initialTab={tab} index={index} dexCredit={dexPoweredByLine()} initialFx={initialFx} />;
   }
 
   return (
-    <MarketsPageContent userId={user.id} initialTab={tab} index={index} dexCredit={dexPoweredByLine()} />
+    <MarketsPageContent userId={user.id} initialTab={tab} index={index} dexCredit={dexPoweredByLine()} initialFx={initialFx} />
   );
 }
 

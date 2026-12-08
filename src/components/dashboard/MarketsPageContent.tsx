@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { MarketsExplorer } from "@/components/dashboard/MarketsExplorer";
 import { PublicMarketTables } from "@/components/markets/PublicMarketTables";
 import { bindActiveAccount } from "@/lib/account-identity";
+import type { CryptoFxSeed } from "@/lib/crypto-fx-line";
 import type { MarketsTab } from "@/lib/market-detail-routes";
 import type { PublicMarketIndex } from "@/lib/public-market-types";
 import { LineChart, Globe } from "lucide-react";
@@ -38,6 +39,7 @@ export function MarketsPageContent({
   initialTab = null,
   index = null,
   dexCredit = "Powered by GeckoTerminal",
+  initialFx,
 }: {
   preview?: boolean;
   userId?: string | null;
@@ -47,6 +49,8 @@ export function MarketsPageContent({
   index?: PublicMarketIndex | null;
   /** Passed through from the server page so a display flag is not baked into this file. */
   dexCredit?: string;
+  /** Last OK NZ$ rate for the crypto tab. Null means checked and unavailable. */
+  initialFx?: CryptoFxSeed;
 }) {
   // Bind before BuyDialog's effect. This page sits outside AccountOwnerGuard,
   // so an unbound shell made the cash request start with userId null and the
@@ -96,6 +100,7 @@ export function MarketsPageContent({
           onTabChange={setTab}
           index={index}
           dexCredit={dexCredit}
+          initialFx={initialFx}
         />
       </div>
 
