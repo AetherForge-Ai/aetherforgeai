@@ -27,7 +27,7 @@ import { paperAddSignupHref } from "@/lib/paper-add-link";
 import { useCryptoMarkets } from "@/hooks/useCryptoMarkets";
 import { useDexMarkets } from "@/hooks/useDexMarkets";
 import { useFxRates } from "@/hooks/useFxRates";
-import { cryptoNzdFxLine, cryptoNzdPerUsd, type CryptoFxSeed } from "@/lib/crypto-fx-line";
+import { cryptoFxSettled, cryptoNzdFxLine, cryptoNzdPerUsd, pickCryptoFxSeed, type CryptoFxSeed } from "@/lib/crypto-fx-line";
 import {
   coinHasLivePrice,
   formatAbsoluteChange,
@@ -300,10 +300,8 @@ export function MarketsExplorer({
   const [includeDerivatives, setIncludeDerivatives] = useState(false);
   const [cryptoInNzd, setCryptoInNzd] = useState(false);
   const fx = useFxRates(initialFx ?? undefined);
-  const hookSeed: CryptoFxSeed | null = fx.asOf ? { rates: fx.rates, asOf: fx.asOf } : null;
-  const activeSeed: CryptoFxSeed | null =
-    cryptoNzdPerUsd(hookSeed) != null ? hookSeed : cryptoNzdPerUsd(initialFx) != null ? (initialFx ?? null) : null;
-  const fxSettled = initialFx !== undefined || fx.ready;
+  const activeSeed = pickCryptoFxSeed(initialFx, { rates: fx.rates, asOf: fx.asOf });
+  const fxSettled = cryptoFxSettled(initialFx, fx.ready);
   const fxReady = cryptoNzdPerUsd(activeSeed) != null;
   const loadGen = useRef(0);
 
@@ -699,7 +697,7 @@ export function MarketsExplorer({
     if (stale) return stale;
     if (r.coinId || isCryptoTab) {
       if (r.priceUnavailable || !(r.price != null && r.price > 0)) return "—";
-      if (showNzd) return formatUnitPrice(usdToNzd(r.price, fx.rates.USD), "NZD");
+      if (showNzd && activeSeed) return formatUnitPrice(usdToNzd(r.price, activeSeed.rates.USD), "NZD");
       return formatUnitPrice(r.price, "USD");
     }
     if (r.priceLabel && (!r.quoted || r.priceLabel === PRICE_NOT_IN_RESPONSE)) return r.priceLabel;
@@ -708,7 +706,7 @@ export function MarketsExplorer({
   };
   const showUnit = (value: number | null, r: DisplayRow, reason?: string) => {
     if (!value || !(value > 0)) return <DashCell reason={reason || "The feed did not send this figure."} />;
-    if (r.coinId && showNzd) return formatUnitPrice(usdToNzd(value, fx.rates.USD), "NZD");
+    if (r.coinId && showNzd && activeSeed) return formatUnitPrice(usdToNzd(value, activeSeed.rates.USD), "NZD");
     return r.coinId || isCryptoTab ? formatUnitPrice(value, "USD") : formatMarketPrice(value, r.currency);
   };
 

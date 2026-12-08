@@ -7,8 +7,11 @@ import { formatFxInput, type FxRatesToNZD } from "@/lib/currency";
 
 export const CRYPTO_NZD_RATE_UNAVAILABLE = "NZ$ rate unavailable —";
 
-/** Null means the server checked and there is no sourced rate. */
+/** Null means the server checked and there is no sourced rate. Undefined means it did not finish. */
 export type CryptoFxSeed = { rates: FxRatesToNZD; asOf: string } | null;
+
+/** After the markets index is ready, this is all the body will wait for the FX seed. */
+export const CRYPTO_FX_TAIL_MS = 600;
 
 type FxLike = {
   sourced?: boolean;
@@ -40,10 +43,50 @@ export function cryptoFxSeed(snap: FxLike): CryptoFxSeed {
     rates: {
       NZD: Number.isFinite(nzd) && nzd > 0 ? nzd : 1,
       USD: usd,
-      AUD: Number.isFinite(aud) && aud > 0 ? aud : 0,
+      AUD: Number.isFinite(aud) && aud > 0 ? aud : Number.NaN,
     },
   };
   return cryptoNzdPerUsd(seed) == null ? null : seed;
+}
+
+/**
+ * The hook's sourced rate wins over a null server seed. A positive server
+ * seed stands until the hook has its own rate.
+ */
+export function pickCryptoFxSeed(
+  initialFx: CryptoFxSeed | undefined,
+  hook: { rates: FxRatesToNZD; asOf: string | null } | null,
+): CryptoFxSeed | null {
+  const hookSeed: CryptoFxSeed | null = hook?.asOf ? { rates: hook.rates, asOf: hook.asOf } : null;
+  if (cryptoNzdPerUsd(hookSeed) != null) return hookSeed;
+  if (cryptoNzdPerUsd(initialFx) != null) return initialFx ?? null;
+  return null;
+}
+
+export function cryptoFxSettled(initialFx: CryptoFxSeed | undefined, hookReady: boolean): boolean {
+  return initialFx !== undefined || hookReady;
+}
+
+/**
+ * The FX read starts with the index. Once the index is in, wait only the
+ * tail. A timeout is undefined so the client hook fills the line. Null is
+ * reserved for a snapshot that actually had no sourced rate.
+ */
+export function cryptoFxAfterIndex(
+  fxPromise: Promise<CryptoFxSeed | undefined>,
+  tabIsCrypto: boolean,
+  tailMs = CRYPTO_FX_TAIL_MS,
+): Promise<CryptoFxSeed | undefined> {
+  if (!tabIsCrypto) return Promise.resolve(undefined);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    fxPromise.catch(() => undefined),
+    new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), tailMs);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
 }
 
 /** Visible NZ$ clause. Call only once the page has a seed or the hook has settled. */

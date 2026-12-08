@@ -8,10 +8,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fxRateLine } from "@/lib/tape-display";
 import {
+  CRYPTO_FX_TAIL_MS,
   CRYPTO_NZD_RATE_UNAVAILABLE,
+  cryptoFxAfterIndex,
   cryptoFxSeed,
+  cryptoFxSettled,
   cryptoNzdFxLine,
   cryptoNzdPerUsd,
+  pickCryptoFxSeed,
   type CryptoFxSeed,
 } from "@/lib/crypto-fx-line";
 
@@ -27,11 +31,11 @@ import { MarketsPageContent } from "@/components/dashboard/MarketsPageContent";
 const AS_OF = "2026-12-07T00:00:00.000Z";
 const LAST_OK = { NZD: 1, USD: 1.85874, AUD: 1.09 };
 
-function paint(initialFx: CryptoFxSeed): string {
+function paint(initialFx: CryptoFxSeed | undefined, tab: "CRYPTO" | "NZX" = "CRYPTO"): string {
   return renderToStaticMarkup(
     createElement(MarketsPageContent, {
       preview: true,
-      initialTab: "CRYPTO",
+      initialTab: tab,
       index: null,
       initialFx,
     }),
@@ -89,12 +93,73 @@ describe("CRYPTO-FX-1 crypto tab NZ$ line", () => {
     const page = readFileSync("src/app/markets/page.tsx", "utf8");
     expect(page).toContain("getFxLastOkSnapshot()");
     expect(page).toContain("cryptoFxSeed");
+    expect(page).toContain('cryptoFxAfterIndex(fxPromise, tab === "CRYPTO")');
+    expect(page.indexOf("const fxPromise")).toBeLessThan(page.indexOf("await Promise.all"));
+    expect(page.indexOf("await cryptoFxAfterIndex")).toBeGreaterThan(page.indexOf("cryptoTabRowCount(index) === 0"));
     expect(page).toContain("initialFx={initialFx}");
     expect(page).not.toContain("open.er-api.com");
     expect(page).not.toContain("getFxSnapshot");
+    expect(page).not.toMatch(/withDeadline\(\s*getFxLastOkSnapshot/);
     const explorer = readFileSync("src/components/dashboard/MarketsExplorer.tsx", "utf8");
     expect(explorer).toContain("cryptoNzdFxLine(activeSeed)");
+    expect(explorer).toContain("pickCryptoFxSeed(initialFx");
     expect(explorer).toContain("useFxRates(initialFx ?? undefined)");
+    expect(explorer.match(/activeSeed\.rates\.USD/g)?.length).toBe(2);
+    expect(explorer).not.toContain("fx.rates.USD");
+    expect(readFileSync("src/lib/crypto-fx-line.ts", "utf8")).not.toContain("AUD: 0");
+  });
+
+  it("a slow SSR seed times out as undefined and the line waits for the hook", async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = new Promise<CryptoFxSeed | undefined>(() => undefined);
+      const waited = cryptoFxAfterIndex(pending, true);
+      let settled = false;
+      void waited.then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(CRYPTO_FX_TAIL_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      await expect(waited).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const html = paint(undefined);
+    const clause = fxClause(html);
+    expect(clause).toContain('data-crypto-nzd-fx="loading"');
+    expect(clause).toContain("Loading today");
+    expect(clause).toContain("NZ$ exchange rate");
+    expect(clause).not.toContain("NZ$ rate unavailable");
+    expect(cryptoFxSettled(undefined, false)).toBe(false);
+  });
+
+  it("a seed that lands inside the tail is kept, including an explicit empty rate", async () => {
+    const seed = cryptoFxSeed({ sourced: true, asOf: AS_OF, ratesToNZD: LAST_OK });
+    await expect(cryptoFxAfterIndex(Promise.resolve(seed), true)).resolves.toEqual(seed);
+    await expect(cryptoFxAfterIndex(Promise.resolve(null), true)).resolves.toBeNull();
+    expect(seed?.rates.AUD).toBe(1.09);
+    expect(cryptoFxSeed({ sourced: true, asOf: AS_OF, ratesToNZD: { NZD: 1, USD: 1.85874 } })?.rates.AUD).toBeNaN();
+  });
+
+  it("a non-crypto tab passes no seed", async () => {
+    const seed = cryptoFxSeed({ sourced: true, asOf: AS_OF, ratesToNZD: LAST_OK });
+    await expect(cryptoFxAfterIndex(Promise.resolve(seed), false)).resolves.toBeUndefined();
+    const html = paint(undefined, "NZX");
+    expect(html).not.toContain("data-crypto-nzd-fx");
+    expect(html).not.toContain("Loading today's NZ$ exchange rate");
+    expect(html).not.toContain("NZ$ rate unavailable");
+  });
+
+  it("the hook's sourced rate replaces a null seed", () => {
+    const picked = pickCryptoFxSeed(null, { rates: LAST_OK, asOf: AS_OF });
+    expect(cryptoNzdFxLine(picked)).toBe("1 USD = NZ$1.8587");
+    expect(cryptoFxSettled(null, true)).toBe(true);
+    expect(pickCryptoFxSeed(null, { rates: LAST_OK, asOf: null })).toBeNull();
+    expect(cryptoNzdFxLine(pickCryptoFxSeed(null, null))).toBe(CRYPTO_NZD_RATE_UNAVAILABLE);
+    expect(pickCryptoFxSeed(undefined, { rates: LAST_OK, asOf: AS_OF })?.rates.USD).toBe(1.85874);
   });
 
   it("a live Last OK snapshot paints the rate, and a failed fetch does not paint the baseline", async () => {
