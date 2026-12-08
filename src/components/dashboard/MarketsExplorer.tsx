@@ -27,6 +27,7 @@ import { paperAddSignupHref } from "@/lib/paper-add-link";
 import { useCryptoMarkets } from "@/hooks/useCryptoMarkets";
 import { useDexMarkets } from "@/hooks/useDexMarkets";
 import { useFxRates } from "@/hooks/useFxRates";
+import { cryptoFxSettled, cryptoNzdFxLine, cryptoNzdPerUsd, pickCryptoFxSeed, type CryptoFxSeed } from "@/lib/crypto-fx-line";
 import {
   coinHasLivePrice,
   formatAbsoluteChange,
@@ -37,7 +38,7 @@ import {
 import { coinDisplayName } from "@/lib/crypto-names";
 import { sortCoinsByMarketCap } from "@/lib/crypto-official-list";
 import { dexPrintedLabel } from "@/lib/market-freshness";
-import { formatDisplayClock, formatFxInput, formatUnitPrice, usdToNzd } from "@/lib/currency";
+import { formatDisplayClock, formatUnitPrice, usdToNzd } from "@/lib/currency";
 import { cn } from "@/lib/utils";
 import {
   Search,
@@ -249,6 +250,7 @@ export function MarketsExplorer({
   onTabChange,
   index = null,
   dexCredit = "Powered by GeckoTerminal",
+  initialFx,
 }: {
   onBought?: () => void;
   /** When false the component skips fetching (e.g. modal is closed). */
@@ -267,6 +269,11 @@ export function MarketsExplorer({
   index?: PublicMarketIndex | null;
   /** Server-built credit. Defaults to GeckoTerminal. The second name is passed only when its display flag is on. */
   dexCredit?: string;
+  /**
+   * Last OK NZ$ snapshot for the crypto line. Undefined means this surface
+   * has not resolved FX yet. Null means it checked and there is no sourced rate.
+   */
+  initialFx?: CryptoFxSeed;
 }) {
   const seedCryptoTab = index?.tabs.find((row) => row.id === "CRYPTO");
   const seedDexTab = index?.tabs.find((row) => row.id === "DEX");
@@ -292,8 +299,10 @@ export function MarketsExplorer({
   const [stockPage, setStockPage] = useState(1);
   const [includeDerivatives, setIncludeDerivatives] = useState(false);
   const [cryptoInNzd, setCryptoInNzd] = useState(false);
-  const fx = useFxRates();
-  const fxReady = fx.ready && !!fx.asOf;
+  const fx = useFxRates(initialFx ?? undefined);
+  const activeSeed = pickCryptoFxSeed(initialFx, { rates: fx.rates, asOf: fx.asOf });
+  const fxSettled = cryptoFxSettled(initialFx, fx.ready);
+  const fxReady = cryptoNzdPerUsd(activeSeed) != null;
   const loadGen = useRef(0);
 
   const isCoinTab = tab === "CRYPTO";
@@ -688,7 +697,7 @@ export function MarketsExplorer({
     if (stale) return stale;
     if (r.coinId || isCryptoTab) {
       if (r.priceUnavailable || !(r.price != null && r.price > 0)) return "—";
-      if (showNzd) return formatUnitPrice(usdToNzd(r.price, fx.rates.USD), "NZD");
+      if (showNzd && activeSeed) return formatUnitPrice(usdToNzd(r.price, activeSeed.rates.USD), "NZD");
       return formatUnitPrice(r.price, "USD");
     }
     if (r.priceLabel && (!r.quoted || r.priceLabel === PRICE_NOT_IN_RESPONSE)) return r.priceLabel;
@@ -697,7 +706,7 @@ export function MarketsExplorer({
   };
   const showUnit = (value: number | null, r: DisplayRow, reason?: string) => {
     if (!value || !(value > 0)) return <DashCell reason={reason || "The feed did not send this figure."} />;
-    if (r.coinId && showNzd) return formatUnitPrice(usdToNzd(value, fx.rates.USD), "NZD");
+    if (r.coinId && showNzd && activeSeed) return formatUnitPrice(usdToNzd(value, activeSeed.rates.USD), "NZD");
     return r.coinId || isCryptoTab ? formatUnitPrice(value, "USD") : formatMarketPrice(value, r.currency);
   };
 
@@ -910,9 +919,12 @@ export function MarketsExplorer({
             </p>
           )}
           {isCoinTab && (
-            <p className="flex items-center gap-1 text-[0.62rem] text-muted-foreground/80">
+            <p
+              className="flex items-center gap-1 text-[0.62rem] text-muted-foreground/80"
+              data-crypto-nzd-fx={fxSettled ? (fxReady ? "rate" : "unavailable") : "loading"}
+            >
               <Bitcoin className="size-3" /> {cryptoCountLine(cryptoFullList)} · {showNzd ? "NZ$" : "USD"}
-              {fxReady ? ` · 1 USD = NZ$${formatFxInput(fx.rates.USD)}` : " · Loading today's NZ$ exchange rate…"}
+              {fxSettled ? ` · ${cryptoNzdFxLine(activeSeed)}` : " · Loading today's NZ$ exchange rate…"}
             </p>
           )}
           {isCoinTab &&
